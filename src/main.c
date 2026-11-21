@@ -15,16 +15,32 @@ int main(int argc, char* argv[])
 	}
 
 	int dots = 0;
+	int digits = 0;
 
 	for (int i = 0; argv[1][i] != '\0'; i++)
 	{
 		if (argv[1][i] >= '0' && argv[1][i] <='9')
 		{
+			digits++;
+
+			if (digits > 3)
+			{
+				printf("Error: Invalid IPv4 address.\n");
+				return 1;
+			}
+
 			continue;
 		}
 		else if (argv[1][i] == '.')
 		{
+			if (digits == 0)
+			{
+				printf("Error: Invalid IPv4 address.\n");
+				return 1;
+			}
+
 			dots = dots + 1;
+			digits = 0;
 		}
 		else
 		{
@@ -33,7 +49,7 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	if (dots != 3)
+	if (dots != 3 || digits == 0)
 	{
 		printf("Error: Invalid IPv4 address.\n");
 		return 1;
