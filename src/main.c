@@ -18,9 +18,18 @@ int main(int argc, char* argv[])
 
 	for (int i = 0; argv[1][i] != '\0'; i++)
 	{
-		if (argv[1][i] == '.')
+		if (argv[1][i] >= '0' && argv[1][i] <='9')
+		{
+			continue;
+		}
+		else if (argv[1][i] == '.')
 		{
 			dots = dots + 1;
+		}
+		else
+		{
+			printf("Error: Invalid IPv4 address.\n");
+			return 1;
 		}
 	}
 
