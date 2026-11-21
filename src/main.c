@@ -5,7 +5,7 @@
  *
  * @param argc Брой аргументи от командния ред.
  * @param argv Масив с аргументите от командния ред.
- * @return 0 при успех, 1 ако липсва дестинация.
+ * @return 0 при успех, 1 при невалидни входни данни
  */
 int main(int argc, char* argv[])
 {
@@ -13,10 +13,23 @@ int main(int argc, char* argv[])
 		printf("Error: No destination specified.\n");
 		return 1;
 	}
-	else
+
+	int dots = 0;
+
+	for (int i = 0; argv[1][i] != '\0'; i++)
 	{
-		printf("Destination: %s\n", argv[1]);
-		return 0;
+		if (argv[1][i] == '.')
+		{
+			dots = dots + 1;
+		}
 	}
 
+	if (dots != 3)
+	{
+		printf("Error: Invalid IPv4 address.\n");
+		return 1;
+	}
+
+	printf("Destination: %s\n", argv[1]);
+	return 0;
 }
