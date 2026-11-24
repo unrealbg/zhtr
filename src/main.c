@@ -1,4 +1,10 @@
 #include <stdio.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
 
 /**
  * @brief Проверява дали IP адресът е валиден
@@ -65,11 +71,15 @@ int CheckIp(const char* args)
 }
 
 /**
- * @brief Проверява дали е подадена дестинация и я принтира.
+ * @brief Проверява подадения IPv4 адрес и създава ICMP raw сокет.
+ *
+ * При валиден IP адрес програмата създава raw сокет.
+ * Ако сокетът е създаден успешно, програмата го затваря.
+ * При възникване на грешка извежда съобщение.
  *
  * @param argc Брой аргументи от командния ред.
- * @param argv Масив с аргументите от командния ред.
- * @return 0 при успех, 1 при невалидни входни данни
+ * @param argv Масив от текстови низове с аргументите от командния ред.
+ * @return 0 при успешно изпълнение, ненулева стойност при грешка.
  */
 int main(int argc, char* argv[])
 {
@@ -84,8 +94,26 @@ int main(int argc, char* argv[])
 	if (result)
 	{
 		printf("Destination: %s\n", argv[1]);
-		return 0;
+		int raw_socket;
+		raw_socket = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
 
+		if (raw_socket < 0)
+		{
+			printf(" %s\n", strerror(errno));
+			exit(EXIT_FAILURE);
+		}
+		else
+		{
+			int close_result = close(raw_socket);
+
+			if (close_result < 0)
+			{
+				printf(" %s\n", strerror(errno));
+				return 1;
+			}
+		}
+
+		return 0;
 	}
 
 	printf("Error: Invalid IPv4 address.\n");
