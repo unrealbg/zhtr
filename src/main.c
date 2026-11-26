@@ -5,6 +5,17 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <stdint.h>
+#include <arpa/inet.h>
+
+struct IcmpEchoHeader
+{
+	uint8_t type;
+	uint8_t code;
+	uint16_t checksum;
+	uint16_t identifier;
+	uint16_t seq_number;
+};
 
 /**
  * @brief Проверява дали IP адресът е валиден
@@ -83,6 +94,22 @@ int CheckIp(const char* args)
  */
 int main(int argc, char* argv[])
 {
+	printf("ICMP header size: %zu bytes\n", sizeof(struct IcmpEchoHeader));
+
+	uint16_t identifier = htons(1000);
+	uint16_t seq_number = htons(1);
+
+	struct IcmpEchoHeader icmoEchoHeader = { .type = 8, .code = 0, .checksum = 0, .identifier = identifier, .seq_number = seq_number };
+
+	identifier = ntohs(icmoEchoHeader.identifier);
+	seq_number = ntohs(icmoEchoHeader.seq_number);
+
+	printf("Type: %d\n", icmoEchoHeader.type);
+	printf("Code: %d\n", icmoEchoHeader.code);
+	printf("Checksum: %d\n", icmoEchoHeader.checksum);
+	printf("Identifier: %d\n", identifier);
+	printf("Sequence number: %d\n", seq_number);
+
 	if (argc < 2)
 	{
 		printf("Error: No destination specified.\n");
