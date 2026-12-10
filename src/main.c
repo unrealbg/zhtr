@@ -17,6 +17,12 @@ struct IcmpEchoHeader
 	uint16_t seq_number;
 };
 
+/**
+ * @brief Събира две 16-битови числа с обработка на преноса.
+ * @param a Първо 16-битово число.
+ * @param b Второ 16-битово число.
+ * @return 16-битов резултат след обработване на преноса.
+ */
 uint16_t Combine16bit(uint16_t a, uint16_t b) 
 {
 	uint32_t sum = (uint32_t)a + (uint32_t)b;
@@ -31,7 +37,17 @@ uint16_t Combine16bit(uint16_t a, uint16_t b)
 	return (uint16_t)sum;
 }
 
-void CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
+/**
+ * @brief Изчислява контролната сума на ICMP съобщението.
+ *
+ * Обединява байтовете в 16-битови думи, събира ги
+ * с обработка на преноса и инвертира получения резултат.
+ *
+ * @param strc Указател към ICMP заглавието.
+ * @param count Брой байтове за обработване.
+ * @return 16-битова контролна сума в локален байтов ред.
+ */
+uint16_t CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
 {
 	const unsigned char* bytes = (const unsigned char*)strc;
 
@@ -46,17 +62,20 @@ void CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
 			num |= bytes[i + 1];
 		}
 
-		printf("%04X \n", num);
 		sum = Combine16bit(sum, num);
 	}
 
-	printf("%04X\n", (unsigned int)sum);
-
 	uint16_t checksum = ~sum;
 
-	printf("%X\n", checksum);
+	return checksum;
 }
 
+/**
+ * @brief Извежда байтовете на ICMP заглавието
+ * в шестнадесетичен формат.
+ * @param strc Указател към ICMP заглавието.
+ * @param count Брой байтове за извеждане.
+ */
 void PrintIcmpHeaderHex(const struct IcmpEchoHeader* strc, size_t count)
 {
 	const unsigned char* bytes = (const unsigned char*)strc;
@@ -143,6 +162,11 @@ int CheckIp(const char* args)
  */
 int main(int argc, char* argv[])
 {
+	printf("Test 1: %u\n", (unsigned int)Combine16bit(10, 20));
+	printf("Test 2: %u\n", (unsigned int)Combine16bit(65535, 1));
+	printf("Test 3: %u\n", (unsigned int)Combine16bit(65535, 65535));
+	printf("Test 4: %u\n", (unsigned int)Combine16bit(65530, 10));
+
 	printf("ICMP header size: %zu bytes\n", sizeof(struct IcmpEchoHeader));
 
 	uint16_t identifier = htons(1000);
@@ -159,8 +183,24 @@ int main(int argc, char* argv[])
 	printf("Identifier: %d\n", identifier);
 	printf("Sequence number: %d\n", seq_number);
 
-	//PrintIcmpHeaderHex(&icmoEchoHeader, sizeof(icmoEchoHeader));
-	CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
+	uint16_t checksum = CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
+
+	printf("Calculated checksum: %04X\n", checksum);
+
+	icmoEchoHeader.checksum = htons(checksum);
+
+	PrintIcmpHeaderHex(&icmoEchoHeader, sizeof(icmoEchoHeader));
+
+	uint16_t checksumVerification = CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
+
+	if (checksumVerification == 0)
+	{
+		printf("Checksum is valid.\n");
+	}
+	else
+	{
+		printf("Checksum is invalid.\n");
+	}
 
 	if (argc < 2)
 	{
