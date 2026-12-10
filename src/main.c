@@ -17,6 +17,55 @@ struct IcmpEchoHeader
 	uint16_t seq_number;
 };
 
+uint16_t Combine16bit(uint16_t a, uint16_t b) 
+{
+	uint32_t sum = (uint32_t)a + (uint32_t)b;
+
+	while (sum >> 16) 
+	{
+		uint32_t carry = sum >> 16;
+		uint32_t remainder = sum & 0xFFFF;
+		sum = remainder + carry;
+	}
+
+	return (uint16_t)sum;
+}
+
+void CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
+{
+	const unsigned char* bytes = (const unsigned char*)strc;
+
+	uint16_t sum = 0;
+
+	for (size_t i = 0; i < count; i += 2)
+	{
+		uint16_t num = (uint16_t)bytes[i] << 8;
+
+		if (i + 1 < count)
+		{
+			num |= bytes[i + 1];
+		}
+
+		printf("%04X \n", num);
+		sum = Combine16bit(sum, num);
+	}
+
+	printf("%04X\n", (unsigned int)sum);
+
+	uint16_t checksum = ~sum;
+
+	printf("%X\n", checksum);
+}
+
+void PrintIcmpHeaderHex(const struct IcmpEchoHeader* strc, size_t count)
+{
+	const unsigned char* bytes = (const unsigned char*)strc;
+	for (size_t i = 0; i < count; ++i)
+		printf("%02X ", bytes[i]);
+
+	printf("\n");
+}
+
 /**
  * @brief Проверява дали IP адресът е валиден
  * @param args Указател към текстов низ с IP адреса
@@ -109,6 +158,9 @@ int main(int argc, char* argv[])
 	printf("Checksum: %d\n", icmoEchoHeader.checksum);
 	printf("Identifier: %d\n", identifier);
 	printf("Sequence number: %d\n", seq_number);
+
+	//PrintIcmpHeaderHex(&icmoEchoHeader, sizeof(icmoEchoHeader));
+	CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
 
 	if (argc < 2)
 	{
