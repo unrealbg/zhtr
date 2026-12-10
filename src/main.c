@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <arpa/inet.h>
+#include <sys/time.h>
 
 struct IcmpEchoHeader
 {
@@ -251,6 +252,48 @@ int main(int argc, char* argv[])
 			else
 			{
 				printf("Sent bytes: %zd\n", sent_bytes);
+
+				unsigned char buffer[4096];
+				struct sockaddr_in sender = { 0,0,0 };
+				socklen_t sender_length = sizeof(sender);
+
+				struct timeval timeout;
+				timeout.tv_sec = 2;
+				timeout.tv_usec = 0;
+
+				int timeout_result = setsockopt(raw_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+				if (timeout_result == -1)
+				{
+					printf(" %s\n", strerror(errno));
+					close(raw_socket);
+					return 1;
+				}
+				else
+				{
+					printf("Receive timeout configured.\n");
+
+					ssize_t received_bytes=  recvfrom(raw_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
+
+					if (received_bytes == -1)
+					{
+						printf(" %s\n", strerror(errno));
+						close(raw_socket);
+						return 1;
+					}
+					
+					printf("Received bytes: %zd\n", received_bytes);
+
+					char sender_ip[INET_ADDRSTRLEN];
+					if (inet_ntop(AF_INET, &sender.sin_addr, sender_ip, sizeof(sender_ip)) == NULL)
+					{
+						printf(" %s\n", strerror(errno));
+						close(raw_socket);
+						return 1;
+					}
+
+					printf("Sender IP: %s\n", sender_ip);
+				}
 			}
 
 			int close_result = close(raw_socket);
