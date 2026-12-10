@@ -23,11 +23,11 @@ struct IcmpEchoHeader
  * @param b Второ 16-битово число.
  * @return 16-битов резултат след обработване на преноса.
  */
-uint16_t Combine16bit(uint16_t a, uint16_t b) 
+uint16_t Combine16bit(uint16_t a, uint16_t b)
 {
 	uint32_t sum = (uint32_t)a + (uint32_t)b;
 
-	while (sum >> 16) 
+	while (sum >> 16)
 	{
 		uint32_t carry = sum >> 16;
 		uint32_t remainder = sum & 0xFFFF;
@@ -162,10 +162,10 @@ int CheckIp(const char* args)
  */
 int main(int argc, char* argv[])
 {
-	printf("Test 1: %u\n", (unsigned int)Combine16bit(10, 20));
+	/*printf("Test 1: %u\n", (unsigned int)Combine16bit(10, 20));
 	printf("Test 2: %u\n", (unsigned int)Combine16bit(65535, 1));
 	printf("Test 3: %u\n", (unsigned int)Combine16bit(65535, 65535));
-	printf("Test 4: %u\n", (unsigned int)Combine16bit(65530, 10));
+	printf("Test 4: %u\n", (unsigned int)Combine16bit(65530, 10));*/
 
 	printf("ICMP header size: %zu bytes\n", sizeof(struct IcmpEchoHeader));
 
@@ -213,6 +213,23 @@ int main(int argc, char* argv[])
 	if (result)
 	{
 		printf("Destination: %s\n", argv[1]);
+
+		int conversionResult = 0;
+		struct sockaddr_in destination = { 0, 0, 0 };
+		destination.sin_family = AF_INET;
+		destination.sin_port = 0;
+		conversionResult = inet_pton(AF_INET, argv[1], &destination.sin_addr);
+
+		if (conversionResult == 1)
+		{
+			printf("Destination address prepared.\n");
+		}
+		else
+		{
+			printf("Error: Failed to convert destination address.\n");
+			return 1;
+		}
+
 		int raw_socket;
 		raw_socket = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
 
