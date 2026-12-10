@@ -240,6 +240,19 @@ int main(int argc, char* argv[])
 		}
 		else
 		{
+			ssize_t sent_bytes = sendto(raw_socket, &icmoEchoHeader, sizeof(icmoEchoHeader), 0, (struct sockaddr*)&destination, sizeof(destination));
+
+			if (sent_bytes == -1)
+			{
+				printf(" %s\n", strerror(errno));
+				close(raw_socket);
+				return 1;
+			}
+			else
+			{
+				printf("Sent bytes: %zd\n", sent_bytes);
+			}
+
 			int close_result = close(raw_socket);
 
 			if (close_result < 0)
