@@ -273,7 +273,7 @@ int main(int argc, char* argv[])
 				{
 					printf("Receive timeout configured.\n");
 
-					ssize_t received_bytes=  recvfrom(raw_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
+					ssize_t received_bytes = recvfrom(raw_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
 
 					if (received_bytes == -1)
 					{
@@ -281,7 +281,7 @@ int main(int argc, char* argv[])
 						close(raw_socket);
 						return 1;
 					}
-					
+
 					printf("Received bytes: %zd\n", received_bytes);
 
 					char sender_ip[INET_ADDRSTRLEN];
@@ -293,6 +293,80 @@ int main(int argc, char* argv[])
 					}
 
 					printf("Sender IP: %s\n", sender_ip);
+
+					if (received_bytes < 20)
+					{
+						printf("Error: IPv4 header is too short.\n");
+						close(raw_socket);
+						return 1;
+					}
+
+					int ip_header_length = 0;
+
+					ip_header_length = buffer[0] & 15;
+
+					ip_header_length *= 4;
+
+					printf("IP header length: %d\n", ip_header_length);
+
+					if (ip_header_length < 20)
+					{
+						printf("Error: Invalid IPv4 header length.\n");
+						close(raw_socket);
+						return 1;
+					}
+
+					ssize_t remaining_bytes = received_bytes - ip_header_length;
+
+					if (remaining_bytes < 8)
+					{
+						printf("Error: ICMP header is too short.\n");
+						close(raw_socket);
+						return 1;
+					}
+
+					printf("Remaining bytes: %zd\n", remaining_bytes);
+
+					uint8_t icmp_type = buffer[ip_header_length];
+					uint8_t icmp_code = buffer[ip_header_length + 1];
+
+					printf("ICMP Type: %d\n", icmp_type);
+					printf("ICMP Code: %d\n", icmp_code);
+
+					if (icmp_type == 0 && icmp_code == 0)
+					{
+						printf("ICMP Echo Reply received.\n");
+
+						uint8_t first_byte;
+						uint8_t second_byte;
+
+						first_byte = buffer[ip_header_length + 4];
+						second_byte = buffer[ip_header_length + 5];
+
+						uint16_t received_identifier = (first_byte << 8) | second_byte;
+
+						printf("Received identifier: %d\n", received_identifier);
+
+						first_byte = buffer[ip_header_length + 6];
+						second_byte = buffer[ip_header_length + 7];
+
+						uint16_t received_seq_number = (first_byte << 8) | second_byte;
+
+						printf("Received sequence number: %d\n", received_seq_number);
+
+						if (identifier == received_identifier && seq_number == received_seq_number)
+						{
+							printf("ICMP reply matches our request.\n");
+						}
+						else
+						{
+							printf("ICMP reply does not match our request.\n");
+						}
+					}
+					else
+					{
+						printf("Other ICMP message received.\n");
+					}
 				}
 			}
 
