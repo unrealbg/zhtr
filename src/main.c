@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <arpa/inet.h>
 #include <sys/time.h>
+#include <time.h>
 
 struct IcmpEchoHeader
 {
@@ -254,6 +255,18 @@ int main(int argc, char* argv[])
 
 			printf("TTL: %d\n", ttl);
 
+			struct timespec start_time;
+			struct timespec end_time;
+
+			if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
+			{
+				printf("Error: %s\n", strerror(errno));
+				close(raw_socket);
+				return 1;
+			}
+
+
+
 			ssize_t sent_bytes = sendto(raw_socket, &icmoEchoHeader, sizeof(icmoEchoHeader), 0, (struct sockaddr*)&destination, sizeof(destination));
 
 			if (sent_bytes == -1)
@@ -294,6 +307,25 @@ int main(int argc, char* argv[])
 						close(raw_socket);
 						return 1;
 					}
+
+					if (clock_gettime(CLOCK_MONOTONIC, &end_time) == -1)
+					{
+						printf("Error: %s\n", strerror(errno));
+						close(raw_socket);
+						return 1;
+					}
+
+					printf("Start: %ld seconds, %ld nanoseconds\n", (long)start_time.tv_sec, start_time.tv_nsec);
+					printf("End: %ld seconds, %ld nanoseconds\n", (long)end_time.tv_sec, end_time.tv_nsec);
+
+					double seconds = end_time.tv_sec - start_time.tv_sec;
+					double nanoseconds = end_time.tv_nsec - start_time.tv_nsec;
+
+					double seconds_ms = seconds * 1000;
+					double nanoseconds_ms = nanoseconds / 1000000;
+					double rtt = seconds_ms + nanoseconds_ms;
+
+					printf("RTT: %.3f ms\n", rtt);
 
 					printf("Received bytes: %zd\n", received_bytes);
 
