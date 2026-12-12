@@ -73,21 +73,6 @@ uint16_t CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
 }
 
 /**
- * @brief Извежда байтовете на ICMP заглавието
- * в шестнадесетичен формат.
- * @param strc Указател към ICMP заглавието.
- * @param count Брой байтове за извеждане.
- */
-void PrintIcmpHeaderHex(const struct IcmpEchoHeader* strc, size_t count)
-{
-	const unsigned char* bytes = (const unsigned char*)strc;
-	for (size_t i = 0; i < count; ++i)
-		printf("%02X ", bytes[i]);
-
-	printf("\n");
-}
-
-/**
  * @brief Проверява дали IP адресът е валиден
  * @param args Указател към текстов низ с IP адреса
  * @return 1 при валиден IP адрес и 0 при невалиден
@@ -186,7 +171,8 @@ int main(int argc, char* argv[])
 
 	if (result)
 	{
-		printf("Destination: %s\n", argv[1]);
+		printf("zhtr - Traceroute to %s\n", argv[1]);
+		printf("Maximum hops: 30, timeout: 2000 ms\n\n");
 
 		int conversionResult = 0;
 		struct sockaddr_in destination = { 0 };
@@ -194,11 +180,7 @@ int main(int argc, char* argv[])
 		destination.sin_port = 0;
 		conversionResult = inet_pton(AF_INET, argv[1], &destination.sin_addr);
 
-		if (conversionResult == 1)
-		{
-			printf("Destination address prepared.\n");
-		}
-		else
+		if (conversionResult != 1)
 		{
 			printf("Error: Failed to convert destination address.\n");
 			return 1;
@@ -214,21 +196,6 @@ int main(int argc, char* argv[])
 		}
 		else
 		{
-			struct timeval timeout;
-			timeout.tv_sec = 2;
-			timeout.tv_usec = 0;
-
-			int timeout_result = setsockopt(raw_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-
-			if (timeout_result == -1)
-			{
-				printf(" %s\n", strerror(errno));
-				close(raw_socket);
-				return 1;
-			}
-
-			printf("Receive timeout configured.\n");
-
 			int destination_reached = 0;
 
 			for (int ttl = 1; ttl <= 30; ttl++)
@@ -243,8 +210,6 @@ int main(int argc, char* argv[])
 					return 1;
 				}
 
-				printf("TTL: %d\n", ttl);
-
 				struct timespec start_time;
 				struct timespec end_time;
 
@@ -253,10 +218,6 @@ int main(int argc, char* argv[])
 				icmoEchoHeader.checksum = 0;
 				uint16_t checksum = CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
 				icmoEchoHeader.checksum = htons(checksum);
-
-				PrintIcmpHeaderHex(&icmoEchoHeader, sizeof(icmoEchoHeader));
-
-				printf("Checksum verification: %u\n", (unsigned int)CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader)));
 
 				if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
 				{
@@ -276,220 +237,218 @@ int main(int argc, char* argv[])
 				}
 				else
 				{
-					printf("Sent bytes: %zd\n", sent_bytes);
-
-					unsigned char buffer[4096];
-					struct sockaddr_in sender = { 0 };
-					socklen_t sender_length = sizeof(sender);
-					ssize_t received_bytes = recvfrom(raw_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
-
-					if (received_bytes == -1)
+					while (1)
 					{
-						if (errno == EAGAIN || errno == EWOULDBLOCK)
+						struct timespec current_time;
+
+						if (clock_gettime(CLOCK_MONOTONIC, &current_time) == -1)
 						{
-							printf("*\n");
-							continue;
-						}
-
-						printf(" %s\n", strerror(errno));
-						close(raw_socket);
-						return 1;
-					}
-
-					if (clock_gettime(CLOCK_MONOTONIC, &end_time) == -1)
-					{
-						printf("Error: %s\n", strerror(errno));
-						close(raw_socket);
-						return 1;
-					}
-
-					printf("Start: %ld seconds, %ld nanoseconds\n", (long)start_time.tv_sec, start_time.tv_nsec);
-					printf("End: %ld seconds, %ld nanoseconds\n", (long)end_time.tv_sec, end_time.tv_nsec);
-
-					double seconds = end_time.tv_sec - start_time.tv_sec;
-					double nanoseconds = end_time.tv_nsec - start_time.tv_nsec;
-
-					double seconds_ms = seconds * 1000;
-					double nanoseconds_ms = nanoseconds / 1000000;
-					double rtt = seconds_ms + nanoseconds_ms;
-
-					printf("RTT: %.3f ms\n", rtt);
-
-					printf("Received bytes: %zd\n", received_bytes);
-
-					char sender_ip[INET_ADDRSTRLEN];
-					if (inet_ntop(AF_INET, &sender.sin_addr, sender_ip, sizeof(sender_ip)) == NULL)
-					{
-						printf(" %s\n", strerror(errno));
-						close(raw_socket);
-						return 1;
-					}
-
-					printf("Sender IP: %s\n", sender_ip);
-
-					if (received_bytes < 20)
-					{
-						printf("Error: IPv4 header is too short.\n");
-						close(raw_socket);
-						return 1;
-					}
-
-					int ip_header_length = 0;
-
-					ip_header_length = buffer[0] & 15;
-
-					ip_header_length *= 4;
-
-					printf("IP header length: %d\n", ip_header_length);
-
-					if (ip_header_length < 20)
-					{
-						printf("Error: Invalid IPv4 header length.\n");
-						close(raw_socket);
-						return 1;
-					}
-
-					ssize_t remaining_bytes = received_bytes - ip_header_length;
-
-					if (remaining_bytes < 8)
-					{
-						printf("Error: ICMP header is too short.\n");
-						close(raw_socket);
-						return 1;
-					}
-
-					printf("Remaining bytes: %zd\n", remaining_bytes);
-
-					uint8_t icmp_type = buffer[ip_header_length];
-					uint8_t icmp_code = buffer[ip_header_length + 1];
-
-					printf("ICMP Type: %d\n", icmp_type);
-					printf("ICMP Code: %d\n", icmp_code);
-
-					if (icmp_type == 0 && icmp_code == 0)
-					{
-						printf("ICMP Echo Reply received.\n");
-
-						uint8_t first_byte;
-						uint8_t second_byte;
-
-						first_byte = buffer[ip_header_length + 4];
-						second_byte = buffer[ip_header_length + 5];
-
-						uint16_t received_identifier = (first_byte << 8) | second_byte;
-
-						printf("Received identifier: %d\n", received_identifier);
-
-						first_byte = buffer[ip_header_length + 6];
-						second_byte = buffer[ip_header_length + 7];
-
-						uint16_t received_seq_number = (first_byte << 8) | second_byte;
-
-						printf("Received sequence number: %d\n", received_seq_number);
-
-						if (identifier == received_identifier && seq_number == received_seq_number && sender.sin_addr.s_addr == destination.sin_addr.s_addr)
-						{
-							printf("ICMP reply matches our request.\n");
-							destination_reached = 1;
-							break;
-						}
-						else
-						{
-							printf("ICMP reply does not match our request.\n");
-						}
-					}
-					else if (icmp_type == 11 && icmp_code == 0)
-					{
-						printf("ICMP Time Exceeded received.\n");
-						printf("Router IP: %s\n", sender_ip);
-
-						if (remaining_bytes >= 28)
-						{
-							int original_ip_offset = ip_header_length + 8;
-							printf("Original IP offset: %d\n", original_ip_offset);
-
-							int original_ip_header_length = 0;
-							original_ip_header_length = buffer[original_ip_offset] & 15;
-							original_ip_header_length *= 4;
-
-							printf("Original IP header length: %d\n", original_ip_header_length);
-
-							if (original_ip_header_length < 20)
-							{
-								printf("Error: Invalid Original IPv4 header length.\n");
-								close(raw_socket);
-								return 1;
-							}
-
-							int required_bytes;
-
-							required_bytes = original_ip_offset + original_ip_header_length + 8;
-
-							printf("Required bytes: %d\n", required_bytes);
-
-							if (received_bytes < required_bytes)
-							{
-								printf("Error: Original packet is too short.\n");
-								close(raw_socket);
-								return 1;
-							}
-
-							printf("Original packet length is valid.\n");
-
-							int original_icmp_offset;
-
-							original_icmp_offset = original_ip_offset + original_ip_header_length;
-
-							printf("Original ICMP offset: %d\n", original_icmp_offset);
-
-							uint8_t original_protocol = buffer[original_ip_offset + 9];
-
-							uint8_t original_icmp_type = buffer[original_icmp_offset];
-							uint8_t original_icmp_code = buffer[original_icmp_offset + 1];
-
-							printf("Original protocol: %d\n", original_protocol);
-							printf("Original ICMP Type: %d\n", original_icmp_type);
-							printf("Original ICMP Code: %d\n", original_icmp_code);
-
-							uint8_t first_byte = buffer[original_icmp_offset + 4];
-							uint8_t second_byte = buffer[original_icmp_offset + 5];
-
-							uint16_t original_identifier = (first_byte << 8) | second_byte;
-
-							printf("Original identifier: %d\n", original_identifier);
-
-							first_byte = buffer[original_icmp_offset + 6];
-							second_byte = buffer[original_icmp_offset + 7];
-
-							uint16_t original_received_seq_number = (first_byte << 8) | second_byte;
-
-							printf("Original sequence number: %d\n", original_received_seq_number);
-
-							struct in_addr original_destination;
-
-							memcpy(&original_destination.s_addr, &buffer[original_ip_offset + 16], 4);
-
-							if (identifier == original_identifier && seq_number == original_received_seq_number
-								&& original_protocol == 1 && original_icmp_type == 8 && original_icmp_code == 0 && original_destination.s_addr == destination.sin_addr.s_addr)
-							{
-								printf("ICMP Time Exceeded matches our request.\n");
-							}
-							else
-							{
-								printf("ICMP Time Exceeded does not match our request.\n");
-							}
-
-						}
-						else
-						{
-							printf("Error: remaining_bytes are too short.\n");
+							printf("Error: %s\n", strerror(errno));
 							close(raw_socket);
 							return 1;
 						}
+
+						double elapsed_seconds = current_time.tv_sec - start_time.tv_sec;
+						double elapsed_nanoseconds = current_time.tv_nsec - start_time.tv_nsec;
+
+						double elapsed_ms = (elapsed_seconds * 1000) + (elapsed_nanoseconds / 1000000);
+
+						double remaining_ms = 2000 - elapsed_ms;
+
+						if (remaining_ms <= 0)
+						{
+							printf("%2d   *\n", ttl);
+							break;
+						}
+
+						long remaining_us = (long)(remaining_ms * 1000);
+
+						if (remaining_us <= 0)
+						{
+							printf("%2d   *\n", ttl);
+							break;
+						}
+
+						struct timeval receive_timeout;
+
+						receive_timeout.tv_sec = remaining_us / 1000000;
+						receive_timeout.tv_usec = remaining_us % 1000000;
+
+						int receive_timeout_result = setsockopt(
+							raw_socket,
+							SOL_SOCKET,
+							SO_RCVTIMEO,
+							&receive_timeout,
+							sizeof(receive_timeout));
+
+						if (receive_timeout_result == -1)
+						{
+							printf("Error: %s\n", strerror(errno));
+							close(raw_socket);
+							return 1;
+						}
+
+						unsigned char buffer[4096];
+						struct sockaddr_in sender = { 0 };
+						socklen_t sender_length = sizeof(sender);
+						ssize_t received_bytes = recvfrom(raw_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
+
+						if (received_bytes == -1)
+						{
+							if (errno == EAGAIN || errno == EWOULDBLOCK)
+							{
+								printf("%2d   *\n", ttl);
+								break;
+							}
+
+							printf(" %s\n", strerror(errno));
+							close(raw_socket);
+							return 1;
+						}
+
+						if (clock_gettime(CLOCK_MONOTONIC, &end_time) == -1)
+						{
+							printf("Error: %s\n", strerror(errno));
+							close(raw_socket);
+							return 1;
+						}
+
+						double seconds = end_time.tv_sec - start_time.tv_sec;
+						double nanoseconds = end_time.tv_nsec - start_time.tv_nsec;
+
+						double seconds_ms = seconds * 1000;
+						double nanoseconds_ms = nanoseconds / 1000000;
+						double rtt = seconds_ms + nanoseconds_ms;
+
+						if (rtt >= 2000)
+						{
+							printf("%2d   *\n", ttl);
+							break;
+						}
+
+						char sender_ip[INET_ADDRSTRLEN];
+						if (inet_ntop(AF_INET, &sender.sin_addr, sender_ip, sizeof(sender_ip)) == NULL)
+						{
+							printf(" %s\n", strerror(errno));
+							close(raw_socket);
+							return 1;
+						}
+
+						if (received_bytes < 20)
+						{
+							printf("Error: IPv4 header is too short.\n");
+							continue;
+						}
+
+						int ip_header_length = 0;
+
+						ip_header_length = buffer[0] & 15;
+
+						ip_header_length *= 4;
+
+						if (ip_header_length < 20)
+						{
+							printf("Error: Invalid IPv4 header length.\n");
+							continue;
+						}
+
+						ssize_t remaining_bytes = received_bytes - ip_header_length;
+
+						if (remaining_bytes < 8)
+						{
+							printf("Error: ICMP header is too short.\n");
+							continue;
+						}
+
+						uint8_t icmp_type = buffer[ip_header_length];
+						uint8_t icmp_code = buffer[ip_header_length + 1];
+
+						if (icmp_type == 0 && icmp_code == 0)
+						{
+							uint8_t first_byte;
+							uint8_t second_byte;
+
+							first_byte = buffer[ip_header_length + 4];
+							second_byte = buffer[ip_header_length + 5];
+
+							uint16_t received_identifier = (first_byte << 8) | second_byte;
+
+							first_byte = buffer[ip_header_length + 6];
+							second_byte = buffer[ip_header_length + 7];
+
+							uint16_t received_seq_number = (first_byte << 8) | second_byte;
+
+							if (identifier == received_identifier && seq_number == received_seq_number && sender.sin_addr.s_addr == destination.sin_addr.s_addr)
+							{
+								printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
+								destination_reached = 1;
+								break;
+							}
+						}
+						else if (icmp_type == 11 && icmp_code == 0)
+						{
+							if (remaining_bytes >= 28)
+							{
+								int original_ip_offset = ip_header_length + 8;
+								int original_ip_header_length = 0;
+								original_ip_header_length = buffer[original_ip_offset] & 15;
+								original_ip_header_length *= 4;
+
+								if (original_ip_header_length < 20)
+								{
+									printf("Error: Invalid Original IPv4 header length.\n");
+									continue;
+								}
+
+								int required_bytes;
+
+								required_bytes = original_ip_offset + original_ip_header_length + 8;
+
+								if (received_bytes < required_bytes)
+								{
+									printf("Error: Original packet is too short.\n");
+									continue;
+								}
+
+								int original_icmp_offset;
+								original_icmp_offset = original_ip_offset + original_ip_header_length;
+
+								uint8_t original_protocol = buffer[original_ip_offset + 9];
+								uint8_t original_icmp_type = buffer[original_icmp_offset];
+								uint8_t original_icmp_code = buffer[original_icmp_offset + 1];
+
+								uint8_t first_byte = buffer[original_icmp_offset + 4];
+								uint8_t second_byte = buffer[original_icmp_offset + 5];
+
+								uint16_t original_identifier = (first_byte << 8) | second_byte;
+
+								first_byte = buffer[original_icmp_offset + 6];
+								second_byte = buffer[original_icmp_offset + 7];
+
+								uint16_t original_received_seq_number = (first_byte << 8) | second_byte;
+
+								struct in_addr original_destination;
+
+								memcpy(&original_destination.s_addr, &buffer[original_ip_offset + 16], 4);
+
+								if (identifier == original_identifier && seq_number == original_received_seq_number
+									&& original_protocol == 1 && original_icmp_type == 8 && original_icmp_code == 0 && original_destination.s_addr == destination.sin_addr.s_addr)
+								{
+									printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
+									break;
+								}
+							}
+							else
+							{
+								printf("Error: remaining_bytes are too short.\n");
+								continue;
+							}
+						}
 					}
-					else
+
+					if (destination_reached == 1)
 					{
-						printf("Other ICMP message received.\n");
+						break;
 					}
 				}
 			}
