@@ -171,7 +171,7 @@ int main(int argc, char* argv[])
 
 	printf("ICMP header size: %zu bytes\n", sizeof(struct IcmpEchoHeader));
 
-	uint16_t identifier = htons(1000);
+	uint16_t identifier = htons((uint16_t)(getpid() & 0xFFFF));
 	uint16_t seq_number = htons(1);
 
 	struct IcmpEchoHeader icmoEchoHeader = { .type = 8, .code = 0, .checksum = 0, .identifier = identifier, .seq_number = seq_number };
@@ -258,13 +258,22 @@ int main(int argc, char* argv[])
 			struct timespec start_time;
 			struct timespec end_time;
 
+			seq_number++;
+			icmoEchoHeader.seq_number = htons(seq_number);
+			icmoEchoHeader.checksum = 0;
+			checksum = CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
+			icmoEchoHeader.checksum = htons(checksum);
+
+			PrintIcmpHeaderHex(&icmoEchoHeader, sizeof(icmoEchoHeader));
+
+			printf("Checksum verification: %u\n", (unsigned int)CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader)));
+
 			if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
 			{
 				printf("Error: %s\n", strerror(errno));
 				close(raw_socket);
 				return 1;
 			}
-
 
 
 			ssize_t sent_bytes = sendto(raw_socket, &icmoEchoHeader, sizeof(icmoEchoHeader), 0, (struct sockaddr*)&destination, sizeof(destination));
