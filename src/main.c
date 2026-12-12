@@ -303,6 +303,13 @@ int main(int argc, char* argv[])
 
 					if (received_bytes == -1)
 					{
+						if (errno == EAGAIN || errno == EWOULDBLOCK)
+						{
+							printf("*\n");
+							close(raw_socket);
+							return 0;
+						}
+
 						printf(" %s\n", strerror(errno));
 						close(raw_socket);
 						return 1;
