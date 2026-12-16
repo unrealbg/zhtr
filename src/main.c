@@ -9,6 +9,9 @@
 #include <arpa/inet.h>
 #include <sys/time.h>
 #include <time.h>
+#define MAX_HOPS 30
+#define TIMEOUT_MS 2000
+#define BUFFER_SIZE 4096
 
 struct IcmpEchoHeader
 {
@@ -137,15 +140,185 @@ int CheckIp(const char* args)
 }
 
 /**
- * @brief Проверява подадения IPv4 адрес и създава ICMP raw сокет.
+ * @brief Изчислява изминалото време между два момента.
+ * @param start Начален момент.
+ * @param end Краен момент.
+ * @return Изминалото време в милисекунди.
+ */
+double CalculateElapsedMs(struct timespec start, struct timespec end)
+{
+	double seconds = end.tv_sec - start.tv_sec;
+	double nanoseconds = end.tv_nsec - start.tv_nsec;
+
+	double seconds_ms = seconds * 1000;
+	double nanoseconds_ms = nanoseconds / 1000000;
+
+	double elapsed_ms = seconds_ms + nanoseconds_ms;
+
+	return elapsed_ms;
+}
+
+/**
+ * @brief Подготвя ICMP Echo Request за изпращане.
  *
- * При валиден IP адрес програмата създава raw сокет.
- * Ако сокетът е създаден успешно, програмата го затваря.
- * При възникване на грешка извежда съобщение.
+ * Обновява поредния номер и преизчислява
+ * контролната сума на ICMP заглавието.
+ *
+ * @param header Указател към ICMP заглавието.
+ * @param seq_number Пореден номер на заявката.
+ */
+void PrepareIcmpProbe(struct IcmpEchoHeader* header, uint16_t seq_number)
+{
+	header->seq_number = htons(seq_number);
+	header->checksum = 0;
+
+	uint16_t checksum = CalculateIcmpChecksum(header, sizeof(*header));
+
+	header->checksum = htons(checksum);
+}
+
+/**
+ * @brief Извлича 16-битово число от два последователни байта.
+ *
+ * Преобразува числото от мрежов в локален байтов ред.
+ * Изисква предварителна проверка на границите на масива.
+ *
+ * @param buffer Указател към масива с байтове.
+ * @param offset Начална позиция в масива.
+ * @return Извлеченото 16-битово число.
+ */
+uint16_t ReadUint16(const unsigned char* buffer, int offset)
+{
+	uint8_t first_byte = buffer[offset];
+	uint8_t second_byte = buffer[offset + 1];
+
+	uint16_t result = (first_byte << 8) | second_byte;
+
+	return result;
+}
+
+/**
+ * @brief Проверява дали ICMP Echo Reply съответства
+ * на изпратената заявка.
+ *
+ * Изисква предварително проверени IPv4 и ICMP заглавия.
+ *
+ * @param buffer Полученият пакет.
+ * @param ip_header_length Дължина на IPv4 заглавието.
+ * @param identifier Идентификатор на заявката.
+ * @param seq_number Пореден номер на заявката.
+ * @param sender_address IP адрес на подателя.
+ * @param destination_address IP адрес на дестинацията.
+ * @return 1 при съвпадение, 0 при несъвпадение.
+ */
+int MatchEchoReply(const unsigned char* buffer, int ip_header_length, uint16_t identifier, uint16_t seq_number, struct in_addr sender_address, struct in_addr destination_address)
+{
+	uint16_t received_identifier = ReadUint16(buffer, ip_header_length + 4);
+
+	uint16_t received_seq_number = ReadUint16(buffer, ip_header_length + 6);
+
+	if (identifier == received_identifier && seq_number == received_seq_number && sender_address.s_addr == destination_address.s_addr)
+	{
+		return 1;
+	}
+
+	return 0;
+}
+
+/**
+ * @brief Проверява дали ICMP Time Exceeded съответства
+ * на изпратената заявка.
+ *
+ * Анализира оригиналните IPv4 и ICMP заглавия,
+ * съдържащи се в получения ICMP отговор.
+ *
+ * @param buffer Полученият пакет.
+ * @param received_bytes Брой получени байтове.
+ * @param ip_header_length Дължина на външното IPv4 заглавие.
+ * @param identifier Идентификатор на заявката.
+ * @param seq_number Пореден номер на заявката.
+ * @param destination_address IP адрес на дестинацията.
+ * @return 1 при съвпадение, 0 при несъвпадение
+ * или недостатъчна дължина на пакета.
+ */
+int MatchTimeExceeded(const unsigned char* buffer,ssize_t received_bytes, int ip_header_length,uint16_t identifier,uint16_t seq_number, struct in_addr destination_address)
+{
+	ssize_t remaining_bytes = received_bytes - ip_header_length;
+
+	if (remaining_bytes < 28)
+	{
+		return 0;
+	}
+
+	int original_ip_offset = ip_header_length + 8;
+
+	if ((buffer[original_ip_offset] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	uint16_t original_fragment_offset = ReadUint16(buffer, original_ip_offset + 6) & 0x1FFF;
+
+	if (original_fragment_offset != 0)
+	{
+		return 0;
+	}
+
+	int original_ip_header_length = buffer[original_ip_offset] & 15; 
+	
+	original_ip_header_length *= 4;
+
+	if (original_ip_header_length < 20)
+	{
+		return 0;
+	}
+
+	int required_bytes = original_ip_offset + original_ip_header_length + 8;
+
+	if (received_bytes < required_bytes)
+	{
+		return 0;
+	}
+
+	int original_icmp_offset = original_ip_offset + original_ip_header_length;
+
+	uint8_t original_protocol = buffer[original_ip_offset + 9];
+
+	uint8_t original_icmp_type = buffer[original_icmp_offset];
+	uint8_t original_icmp_code = buffer[original_icmp_offset + 1];
+
+	uint16_t original_identifier = ReadUint16(buffer, original_icmp_offset + 4);
+
+	uint16_t original_received_seq_number = ReadUint16(buffer, original_icmp_offset + 6);
+
+	struct in_addr original_destination;
+
+	memcpy(&original_destination.s_addr, &buffer[original_ip_offset + 16], 4);
+
+	if (identifier == original_identifier && seq_number == original_received_seq_number && original_protocol == 1 && original_icmp_type == 8 && original_icmp_code == 0
+		&& original_destination.s_addr == destination_address.s_addr)
+	{
+		return 1;
+	}
+
+	return 0;
+}
+
+/**
+ * @brief Основна функция на програмата zhtr.
+ *
+ * Валидира IPv4 адреса, създава ICMP raw сокет
+ * и изпраща ICMP Echo Request пакети с постепенно
+ * увеличаване на TTL.
+ *
+ * Обработва получените ICMP отговори, измерва RTT
+ * и извежда междинните маршрутизатори до достигане
+ * на дестинацията или максималния брой преходи.
  *
  * @param argc Брой аргументи от командния ред.
- * @param argv Масив от текстови низове с аргументите от командния ред.
- * @return 0 при успешно изпълнение, ненулева стойност при грешка.
+ * @param argv Масив от аргументите на командния ред.
+ * @return 0 при нормално приключване,
+ * ненулева стойност при грешка.
  */
 int main(int argc, char* argv[])
 {
@@ -172,7 +345,7 @@ int main(int argc, char* argv[])
 	if (result)
 	{
 		printf("zhtr - Traceroute to %s\n", argv[1]);
-		printf("Maximum hops: 30, timeout: 2000 ms\n\n");
+		printf("Maximum hops: %d, timeout: %d ms\n\n", MAX_HOPS, TIMEOUT_MS);
 
 		int conversionResult = 0;
 		struct sockaddr_in destination = { 0 };
@@ -198,7 +371,7 @@ int main(int argc, char* argv[])
 		{
 			int destination_reached = 0;
 
-			for (int ttl = 1; ttl <= 30; ttl++)
+			for (int ttl = 1; ttl <= MAX_HOPS; ttl++)
 			{
 				int ttl_result = setsockopt(raw_socket, IPPROTO_IP,
 					IP_TTL, &ttl, sizeof(ttl));
@@ -214,10 +387,7 @@ int main(int argc, char* argv[])
 				struct timespec end_time;
 
 				seq_number++;
-				icmoEchoHeader.seq_number = htons(seq_number);
-				icmoEchoHeader.checksum = 0;
-				uint16_t checksum = CalculateIcmpChecksum(&icmoEchoHeader, sizeof(icmoEchoHeader));
-				icmoEchoHeader.checksum = htons(checksum);
+				PrepareIcmpProbe(&icmoEchoHeader, seq_number);
 
 				if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
 				{
@@ -248,12 +418,9 @@ int main(int argc, char* argv[])
 							return 1;
 						}
 
-						double elapsed_seconds = current_time.tv_sec - start_time.tv_sec;
-						double elapsed_nanoseconds = current_time.tv_nsec - start_time.tv_nsec;
+						double elapsed_ms = CalculateElapsedMs(start_time, current_time);
 
-						double elapsed_ms = (elapsed_seconds * 1000) + (elapsed_nanoseconds / 1000000);
-
-						double remaining_ms = 2000 - elapsed_ms;
+						double remaining_ms = TIMEOUT_MS - elapsed_ms;
 
 						if (remaining_ms <= 0)
 						{
@@ -288,7 +455,7 @@ int main(int argc, char* argv[])
 							return 1;
 						}
 
-						unsigned char buffer[4096];
+						unsigned char buffer[BUFFER_SIZE];
 						struct sockaddr_in sender = { 0 };
 						socklen_t sender_length = sizeof(sender);
 						ssize_t received_bytes = recvfrom(raw_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
@@ -313,14 +480,9 @@ int main(int argc, char* argv[])
 							return 1;
 						}
 
-						double seconds = end_time.tv_sec - start_time.tv_sec;
-						double nanoseconds = end_time.tv_nsec - start_time.tv_nsec;
+						double rtt = CalculateElapsedMs(start_time, end_time);
 
-						double seconds_ms = seconds * 1000;
-						double nanoseconds_ms = nanoseconds / 1000000;
-						double rtt = seconds_ms + nanoseconds_ms;
-
-						if (rtt >= 2000)
+						if (rtt >= TIMEOUT_MS)
 						{
 							printf("%2d   *\n", ttl);
 							break;
@@ -337,6 +499,18 @@ int main(int argc, char* argv[])
 						if (received_bytes < 20)
 						{
 							printf("Error: IPv4 header is too short.\n");
+							continue;
+						}
+
+						if ((buffer[0] >> 4) != 4)
+						{
+							continue;
+						}
+
+						uint16_t fragment_offset = ReadUint16(buffer, 6) & 0x1FFF;
+
+						if (fragment_offset != 0)
+						{
 							continue;
 						}
 
@@ -365,20 +539,9 @@ int main(int argc, char* argv[])
 
 						if (icmp_type == 0 && icmp_code == 0)
 						{
-							uint8_t first_byte;
-							uint8_t second_byte;
-
-							first_byte = buffer[ip_header_length + 4];
-							second_byte = buffer[ip_header_length + 5];
-
-							uint16_t received_identifier = (first_byte << 8) | second_byte;
-
-							first_byte = buffer[ip_header_length + 6];
-							second_byte = buffer[ip_header_length + 7];
-
-							uint16_t received_seq_number = (first_byte << 8) | second_byte;
-
-							if (identifier == received_identifier && seq_number == received_seq_number && sender.sin_addr.s_addr == destination.sin_addr.s_addr)
+							if (MatchEchoReply(buffer, ip_header_length,
+								identifier, seq_number,
+								sender.sin_addr, destination.sin_addr))
 							{
 								printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
 								destination_reached = 1;
@@ -387,73 +550,24 @@ int main(int argc, char* argv[])
 						}
 						else if (icmp_type == 11 && icmp_code == 0)
 						{
-							if (remaining_bytes >= 28)
+							if (MatchTimeExceeded(buffer, received_bytes,
+								ip_header_length, identifier, seq_number,
+								destination.sin_addr))
 							{
-								int original_ip_offset = ip_header_length + 8;
-								int original_ip_header_length = 0;
-								original_ip_header_length = buffer[original_ip_offset] & 15;
-								original_ip_header_length *= 4;
-
-								if (original_ip_header_length < 20)
-								{
-									printf("Error: Invalid Original IPv4 header length.\n");
-									continue;
-								}
-
-								int required_bytes;
-
-								required_bytes = original_ip_offset + original_ip_header_length + 8;
-
-								if (received_bytes < required_bytes)
-								{
-									printf("Error: Original packet is too short.\n");
-									continue;
-								}
-
-								int original_icmp_offset;
-								original_icmp_offset = original_ip_offset + original_ip_header_length;
-
-								uint8_t original_protocol = buffer[original_ip_offset + 9];
-								uint8_t original_icmp_type = buffer[original_icmp_offset];
-								uint8_t original_icmp_code = buffer[original_icmp_offset + 1];
-
-								uint8_t first_byte = buffer[original_icmp_offset + 4];
-								uint8_t second_byte = buffer[original_icmp_offset + 5];
-
-								uint16_t original_identifier = (first_byte << 8) | second_byte;
-
-								first_byte = buffer[original_icmp_offset + 6];
-								second_byte = buffer[original_icmp_offset + 7];
-
-								uint16_t original_received_seq_number = (first_byte << 8) | second_byte;
-
-								struct in_addr original_destination;
-
-								memcpy(&original_destination.s_addr, &buffer[original_ip_offset + 16], 4);
-
-								if (identifier == original_identifier && seq_number == original_received_seq_number
-									&& original_protocol == 1 && original_icmp_type == 8 && original_icmp_code == 0 && original_destination.s_addr == destination.sin_addr.s_addr)
-								{
-									printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
-									break;
-								}
-							}
-							else
-							{
-								printf("Error: remaining_bytes are too short.\n");
-								continue;
+								printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
+								break;
 							}
 						}
 					}
+				}
 
-					if (destination_reached == 1)
-					{
-						break;
-					}
+				if (destination_reached == 1)
+				{
+					break;
 				}
 			}
 
-			if (destination_reached == 1) 
+			if (destination_reached == 1)
 			{
 				printf("Destination reached.\n");
 			}
