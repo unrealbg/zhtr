@@ -12,6 +12,8 @@
 #define MAX_HOPS 30
 #define TIMEOUT_MS 2000
 #define BUFFER_SIZE 4096
+#define PROTO_ICMP "--icmp"
+#define PROTO_TCP "--tcp"
 
 struct IcmpEchoHeader
 {
@@ -241,7 +243,7 @@ int MatchEchoReply(const unsigned char* buffer, int ip_header_length, uint16_t i
  * @return 1 при съвпадение, 0 при несъвпадение
  * или недостатъчна дължина на пакета.
  */
-int MatchTimeExceeded(const unsigned char* buffer,ssize_t received_bytes, int ip_header_length,uint16_t identifier,uint16_t seq_number, struct in_addr destination_address)
+int MatchTimeExceeded(const unsigned char* buffer, ssize_t received_bytes, int ip_header_length, uint16_t identifier, uint16_t seq_number, struct in_addr destination_address)
 {
 	ssize_t remaining_bytes = received_bytes - ip_header_length;
 
@@ -264,8 +266,8 @@ int MatchTimeExceeded(const unsigned char* buffer,ssize_t received_bytes, int ip
 		return 0;
 	}
 
-	int original_ip_header_length = buffer[original_ip_offset] & 15; 
-	
+	int original_ip_header_length = buffer[original_ip_offset] & 15;
+
 	original_ip_header_length *= 4;
 
 	if (original_ip_header_length < 20)
@@ -322,6 +324,28 @@ int MatchTimeExceeded(const unsigned char* buffer,ssize_t received_bytes, int ip
  */
 int main(int argc, char* argv[])
 {
+	if (argc < 2 || argc > 3) {
+		printf("Usage: %s <IP address> [%s|%s]\n", argv[0], PROTO_ICMP, PROTO_TCP);
+		return 1;
+	}
+
+	const char* protocol = PROTO_ICMP;
+
+	if (argc == 3) {
+		if (strcmp(argv[2], PROTO_ICMP) == 0) {
+			protocol = PROTO_ICMP;
+		}
+		else if (strcmp(argv[2], PROTO_TCP) == 0) {
+			protocol = PROTO_TCP;
+		}
+		else {
+			printf("Error: Unsupported protocol\n");
+			return 1;
+		}
+	}
+
+	printf("Used protocol: %s\n", protocol);
+
 	uint16_t identifier = (uint16_t)(getpid() & 0xFFFF);
 	uint16_t seq_number = 0;
 
