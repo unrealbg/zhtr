@@ -14,6 +14,9 @@
 #define BUFFER_SIZE 4096
 #define PROTO_ICMP "--icmp"
 #define PROTO_TCP "--tcp"
+#define TCP_FLAG_SYN 0x02
+#define TCP_FLAG_ACK 0x10
+#define TCP_FLAG_RST 0x04
 
 struct IcmpEchoHeader
 {
@@ -22,6 +25,29 @@ struct IcmpEchoHeader
 	uint16_t checksum;
 	uint16_t identifier;
 	uint16_t seq_number;
+};
+
+struct TcpHeader
+{
+	uint16_t source_port;
+	uint16_t destination_port;
+	uint32_t seq_number;
+	uint32_t ack_number;
+	uint8_t data_offset_reserved;
+	uint8_t tcp_flags;
+	uint16_t window;
+	uint16_t checksum;
+	uint16_t urgent_pointer;
+};
+
+
+struct TcpPseudoHeader
+{
+	uint32_t source_ip;
+	uint32_t destination_ip;
+	uint8_t zero;
+	uint8_t protocol;
+	uint16_t tcp_length;
 };
 
 /**
@@ -42,6 +68,40 @@ uint16_t Combine16bit(uint16_t a, uint16_t b)
 	}
 
 	return (uint16_t)sum;
+}
+
+/**
+ * @brief Изчислява контролната сума на TCP заглавието.
+ *
+ * @param pseudo Указател към TCP псевдозаглавието.
+ * @param tcp Указател към TCP заглавието.
+ * @return Контролна сума в локлен байтов ред.
+ */
+uint16_t CalculateTcpChecksum(const struct TcpPseudoHeader* pseudo,const struct TcpHeader* tcp)
+{
+	unsigned char buffer[sizeof(struct TcpPseudoHeader) +sizeof(struct TcpHeader)];
+
+	memcpy(buffer, pseudo, sizeof(*pseudo));
+
+	memcpy(buffer + sizeof(*pseudo), tcp, sizeof(*tcp));
+
+	uint16_t sum = 0;
+
+	for (size_t i = 0; i < sizeof(buffer); i += 2)
+	{
+		uint16_t word = (uint16_t)buffer[i] << 8;
+
+		if (i + 1 < sizeof(buffer))
+		{
+			word |= buffer[i + 1];
+		}
+
+		sum = Combine16bit(sum, word);
+	}
+
+	return (uint16_t)~sum;
+
+
 }
 
 /**
@@ -307,6 +367,48 @@ int MatchTimeExceeded(const unsigned char* buffer, ssize_t received_bytes, int i
 }
 
 /**
+ * @brief Определя локалния IPv4 адрес за дадена дестинация.
+ *
+ * @param destination Указател към адреса на дестинацията.
+ * @param source_ip Указател за записване на локалния IPv4 адрес.
+ * @return 0 при успех, -1 при грешка.
+ */
+int GetSourceIp(const struct sockaddr_in* destination, uint32_t* source_ip)
+{
+	int udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+
+	if (udp_socket == -1)
+	{
+		return -1;
+	}
+
+	struct sockaddr_in remote = *destination;
+	remote.sin_port = htons(443);
+
+	if (connect(udp_socket, (struct sockaddr*)&remote,
+		sizeof(remote)) == -1)
+	{
+		close(udp_socket);
+		return -1;
+	}
+
+	struct sockaddr_in local = { 0 };
+	socklen_t local_length = sizeof(local);
+
+	if (getsockname(udp_socket, (struct sockaddr*)&local,
+		&local_length) == -1)
+	{
+		close(udp_socket);
+		return -1;
+	}
+
+	*source_ip = local.sin_addr.s_addr;
+
+	close(udp_socket);
+	return 0;
+}
+
+/**
  * @brief Основна функция на програмата zhtr.
  *
  * Валидира IPv4 адреса, създава ICMP raw сокет
@@ -324,21 +426,26 @@ int MatchTimeExceeded(const unsigned char* buffer, ssize_t received_bytes, int i
  */
 int main(int argc, char* argv[])
 {
-	if (argc < 2 || argc > 3) {
+	if (argc < 2 || argc > 3)
+	{
 		printf("Usage: %s <IP address> [%s|%s]\n", argv[0], PROTO_ICMP, PROTO_TCP);
 		return 1;
 	}
 
 	const char* protocol = PROTO_ICMP;
 
-	if (argc == 3) {
-		if (strcmp(argv[2], PROTO_ICMP) == 0) {
+	if (argc == 3)
+	{
+		if (strcmp(argv[2], PROTO_ICMP) == 0)
+		{
 			protocol = PROTO_ICMP;
 		}
-		else if (strcmp(argv[2], PROTO_TCP) == 0) {
+		else if (strcmp(argv[2], PROTO_TCP) == 0)
+		{
 			protocol = PROTO_TCP;
 		}
-		else {
+		else
+		{
 			printf("Error: Unsupported protocol\n");
 			return 1;
 		}
@@ -348,6 +455,31 @@ int main(int argc, char* argv[])
 
 	uint16_t identifier = (uint16_t)(getpid() & 0xFFFF);
 	uint16_t seq_number = 0;
+
+	struct TcpHeader tcpHeader = {
+	.source_port = htons(45000),
+	.destination_port = htons(443),
+	.seq_number = htonl(1),
+	.ack_number = htonl(0),
+	.data_offset_reserved = 0x50,
+	.tcp_flags = TCP_FLAG_SYN,
+	.window = htons(65535),
+	.checksum = 0,
+	.urgent_pointer = htons(0)
+	};
+
+	
+
+	printf("TCP Pseudo-header size: %zu bytes\n", sizeof(struct TcpPseudoHeader));
+
+	const unsigned char* bytes = (const unsigned char*)&tcpHeader;
+
+	for (size_t i = 0; i < sizeof(tcpHeader); i++)
+	{
+		printf("%02X ", bytes[i]);
+	}
+
+	printf("\n");
 
 	struct IcmpEchoHeader icmoEchoHeader =
 	{
@@ -382,6 +514,44 @@ int main(int argc, char* argv[])
 			printf("Error: Failed to convert destination address.\n");
 			return 1;
 		}
+
+		uint32_t source_ip = 0;
+
+		if (GetSourceIp(&destination, &source_ip) == -1)
+		{
+			printf("Error: Failed to determine source IP.\n");
+			return 1;
+		}
+
+		char source_ip_text[INET_ADDRSTRLEN];
+
+		struct TcpPseudoHeader pseudoHeader = 
+		{
+			.source_ip = source_ip,
+			.destination_ip = destination.sin_addr.s_addr,
+			.zero = 0,
+			.protocol = IPPROTO_TCP,
+			.tcp_length = htons(sizeof(struct TcpHeader))
+		};
+
+		tcpHeader.checksum = 0;
+
+		uint16_t tcp_checksum =CalculateTcpChecksum(&pseudoHeader, &tcpHeader);
+
+		tcpHeader.checksum = htons(tcp_checksum);
+
+		printf("TCP Cheksum: %04X\n", tcp_checksum);
+
+		uint16_t verification = CalculateTcpChecksum(&pseudoHeader, &tcpHeader);
+
+		printf("TCP Checksum verification: %04X\n", verification);
+
+		if (inet_ntop(AF_INET, &source_ip, source_ip_text, sizeof(source_ip_text)) == NULL)
+		{
+			return 1;
+		}
+
+		printf("Source IP: %s\n", source_ip_text);
 
 		int raw_socket;
 		raw_socket = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
