@@ -77,9 +77,9 @@ uint16_t Combine16bit(uint16_t a, uint16_t b)
  * @param tcp Указател към TCP заглавието.
  * @return Контролна сума в локлен байтов ред.
  */
-uint16_t CalculateTcpChecksum(const struct TcpPseudoHeader* pseudo,const struct TcpHeader* tcp)
+uint16_t CalculateTcpChecksum(const struct TcpPseudoHeader* pseudo, const struct TcpHeader* tcp)
 {
-	unsigned char buffer[sizeof(struct TcpPseudoHeader) +sizeof(struct TcpHeader)];
+	unsigned char buffer[sizeof(struct TcpPseudoHeader) + sizeof(struct TcpHeader)];
 
 	memcpy(buffer, pseudo, sizeof(*pseudo));
 
@@ -255,6 +255,27 @@ uint16_t ReadUint16(const unsigned char* buffer, int offset)
 	uint8_t second_byte = buffer[offset + 1];
 
 	uint16_t result = (first_byte << 8) | second_byte;
+
+	return result;
+}
+
+/**
+ * @brief Извлича 32-битово число от четири последователни байта.
+ *
+ * Изисква предварителна проверка на границите на масива.
+ *
+ * @param buffer Указател към масива с байтове.
+ * @param offset Начална позиция в масива.
+ * @return 32-битово число в локален байтов ред.
+ */
+uint32_t ReadUint32(const unsigned char* buffer, int offset)
+{
+	uint32_t first_byte = buffer[offset];
+	uint32_t second_byte = buffer[offset + 1];
+	uint32_t third_byte = buffer[offset + 2];
+	uint32_t fourth_byte = buffer[offset + 3];
+
+	uint32_t result = (first_byte << 24) | (second_byte << 16) | (third_byte << 8) | fourth_byte;
 
 	return result;
 }
@@ -538,7 +559,7 @@ int main(int argc, char* argv[])
 
 			printf("TCP Checksum: %04X\n", tcp_checksum);
 
-			uint16_t verification =CalculateTcpChecksum(&pseudoHeader, &tcpHeader);
+			uint16_t verification = CalculateTcpChecksum(&pseudoHeader, &tcpHeader);
 
 			printf("TCP Checksum verification: %04X\n", verification);
 
@@ -552,7 +573,19 @@ int main(int argc, char* argv[])
 
 			printf("TCP socket created successfully.\n");
 
-			ssize_t sent_bytes = sendto(tcp_socket, &tcpHeader, sizeof(tcpHeader), 0,(struct sockaddr*)&destination, sizeof(destination));
+			struct timeval timeout;
+
+			timeout.tv_sec = 2;
+			timeout.tv_usec = 0;
+
+			if (setsockopt(tcp_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1)
+			{
+				printf("Error: %s\n", strerror(errno));
+				close(tcp_socket);
+				return 1;
+			}
+
+			ssize_t sent_bytes = sendto(tcp_socket, &tcpHeader, sizeof(tcpHeader), 0, (struct sockaddr*)&destination, sizeof(destination));
 
 			if (sent_bytes == -1)
 			{
@@ -562,6 +595,90 @@ int main(int argc, char* argv[])
 			}
 
 			printf("TCP sent bytes: %zd\n", sent_bytes);
+
+			for (int attempt = 0; attempt < 5; attempt++)
+			{
+				unsigned char buffer[BUFFER_SIZE];
+
+				struct sockaddr_in sender = { 0 };
+				socklen_t sender_length = sizeof(sender);
+
+				ssize_t received_bytes = recvfrom(tcp_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
+
+				if (received_bytes == -1)
+				{
+					if (errno == EAGAIN || errno == EWOULDBLOCK)
+					{
+						printf("TCP receive timeout.\n");
+					}
+					else
+					{
+						printf("Error: %s\n", strerror(errno));
+					}
+
+					close(tcp_socket);
+					return 1;
+				}
+
+				printf("TCP received bytes: %zd\n", received_bytes);
+
+				if (received_bytes < 20 || (buffer[0] >> 4) != 4)
+				{
+					printf("Error: Invalid IPv4 header.\n");
+					close(tcp_socket);
+					return 1;
+				}
+
+				int ip_header_length = (buffer[0] & 0x0F) * 4;
+
+				if (ip_header_length < 20 || received_bytes < ip_header_length + 20 || buffer[9] != IPPROTO_TCP)
+				{
+					printf("Error: Invalid TCP packet.\n");
+					close(tcp_socket);
+					return 1;
+				}
+
+				printf("IP header length: %d bytes\n", ip_header_length);
+
+				uint16_t received_source_port = ReadUint16(buffer, ip_header_length);
+				uint16_t received_destination_port = ReadUint16(buffer, ip_header_length + 2);
+				uint8_t received_flags = buffer[ip_header_length + 13];
+
+				uint32_t received_ack_number = ReadUint32(buffer, ip_header_length + 8);
+
+				uint32_t received_source_ip;
+				uint32_t received_destination_ip;
+
+				memcpy(&received_source_ip, &buffer[12], 4);
+				memcpy(&received_destination_ip, &buffer[16], 4);
+
+				printf("Received ACK number: %u\n", received_ack_number);
+
+				printf("Received source port: %u\n", received_source_port);
+				printf("Received destination port: %u\n", received_destination_port);
+				printf("Received TCP flags: 0x%02X\n", received_flags);
+
+				if (received_source_ip == destination.sin_addr.s_addr && received_destination_ip == source_ip && received_source_port == ntohs(tcpHeader.destination_port) && received_destination_port == ntohs(tcpHeader.source_port) && (received_flags & TCP_FLAG_ACK) && received_ack_number == ntohl(tcpHeader.seq_number) + 1u)
+				{
+					printf("TCP ports match our request.\n");
+
+					if ((received_flags & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == (TCP_FLAG_SYN | TCP_FLAG_ACK))
+					{
+						printf("SYN-ACK received.\n");
+						break;
+					}
+					else if (received_flags & TCP_FLAG_RST)
+					{
+						printf("RST received.\n");
+						break;
+					}
+				}
+				else
+				{
+					printf("Ignoring unrelated TCP packet.\n");
+					continue;
+				}
+			}
 
 			close(tcp_socket);
 			return 0;
