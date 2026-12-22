@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <sys/time.h>
 #include <time.h>
+#include <poll.h>
 #define MAX_HOPS 30
 #define TIMEOUT_MS 2000
 #define BUFFER_SIZE 4096
@@ -281,6 +282,79 @@ uint32_t ReadUint32(const unsigned char* buffer, int offset)
 }
 
 /**
+ * @brief Проверява дали TCP отговорът съответства
+ * на изпратената SYN заявка.
+ *
+ * @param buffer Полученият IPv4 пакет.
+ * @param received_bytes Брой получени байтове.
+ * @param tcp Указател към изпратеното TCP заглавие.
+ * @param source_ip Локален IPv4 адрес в мрежов байтов ред.
+ * @param destination_ip IPv4 адрес на дестинацията
+ * в мрежов байтов ред.
+ * @return 1 при съвпадение, 0 при несъвпадение.
+ */
+int MatchTcpReply(
+	const unsigned char* buffer,
+	ssize_t received_bytes,
+	const struct TcpHeader* tcp,
+	uint32_t source_ip,
+	uint32_t destination_ip)
+{
+	if (received_bytes < 20 || (buffer[0] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	int ip_header_length = (buffer[0] & 0x0F) * 4;
+
+	if (ip_header_length < 20 ||
+		received_bytes < ip_header_length + 20 ||
+		buffer[9] != IPPROTO_TCP)
+	{
+		return 0;
+	}
+
+	if ((ReadUint16(buffer, 6) & 0x1FFF) != 0)
+	{
+		return 0;
+	}
+
+	int tcp_header_length =
+		(buffer[ip_header_length + 12] >> 4) * 4;
+
+	if (tcp_header_length < 20 ||
+		received_bytes < ip_header_length + tcp_header_length)
+	{
+		return 0;
+	}
+
+	uint32_t received_source_ip;
+	uint32_t received_destination_ip;
+
+	memcpy(&received_source_ip, &buffer[12], 4);
+	memcpy(&received_destination_ip, &buffer[16], 4);
+
+	uint16_t received_source_port = ReadUint16(buffer, ip_header_length);
+	uint16_t received_destination_port = ReadUint16(buffer, ip_header_length + 2);
+	uint32_t received_ack_number =ReadUint32(buffer, ip_header_length + 8);
+	uint8_t received_flags = buffer[ip_header_length + 13];
+
+	if (received_source_ip != destination_ip || received_destination_ip != source_ip || received_source_port != ntohs(tcp->destination_port) || received_destination_port != ntohs(tcp->source_port) || received_ack_number != ntohl(tcp->seq_number) + 1u)
+	{
+		return 0;
+	}
+
+	uint8_t flags = received_flags &(TCP_FLAG_SYN | TCP_FLAG_ACK | TCP_FLAG_RST);
+
+	if (flags == (TCP_FLAG_SYN | TCP_FLAG_ACK) || flags == (TCP_FLAG_RST | TCP_FLAG_ACK))
+	{
+		return 1;
+	}
+
+	return 0;
+}
+
+/**
  * @brief Проверява дали ICMP Echo Reply съответства
  * на изпратената заявка.
  *
@@ -388,6 +462,84 @@ int MatchTimeExceeded(const unsigned char* buffer, ssize_t received_bytes, int i
 }
 
 /**
+ * @brief Проверява дали ICMP Time Exceeded съдържа
+ * изпратената TCP заявка.
+ *
+ * @param buffer Полученият ICMP пакет.
+ * @param received_bytes Брой получени байтове.
+ * @param ip_header_length Дължина на външното IPv4 заглавие.
+ * @param tcp Указател към изпратеното TCP заглавие.
+ * @param source_ip Локален IPv4 адрес в мрежов байтов ред.
+ * @param destination_ip IPv4 адрес на дестинацията
+ * в мрежов байтов ред.
+ * @return 1 при съвпадение, 0 при несъвпадение.
+ */
+int MatchTcpTimeExceeded(
+	const unsigned char* buffer,
+	ssize_t received_bytes,
+	int ip_header_length,
+	const struct TcpHeader* tcp,
+	uint32_t source_ip,
+	uint32_t destination_ip)
+{
+	if (ip_header_length < 20 ||
+		received_bytes - ip_header_length < 28)
+	{
+		return 0;
+	}
+
+	int original_ip_offset = ip_header_length + 8;
+
+	if ((buffer[original_ip_offset] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	int original_ip_header_length =
+		(buffer[original_ip_offset] & 0x0F) * 4;
+
+	if (original_ip_header_length < 20)
+	{
+		return 0;
+	}
+
+	int original_tcp_offset =
+		original_ip_offset + original_ip_header_length;
+
+	if (received_bytes < original_tcp_offset + 8)
+	{
+		return 0;
+	}
+
+	if (buffer[original_ip_offset + 9] != IPPROTO_TCP)
+	{
+		return 0;
+	}
+
+	if ((ReadUint16(buffer, original_ip_offset + 6) & 0x1FFF) != 0)
+	{
+		return 0;
+	}
+
+	uint32_t original_source_ip;
+	uint32_t original_destination_ip;
+
+	memcpy(&original_source_ip, &buffer[original_ip_offset + 12], 4);
+	memcpy(&original_destination_ip, &buffer[original_ip_offset + 16], 4);
+
+	uint16_t original_source_port = ReadUint16(buffer, original_tcp_offset);
+	uint16_t original_destination_port = ReadUint16(buffer, original_tcp_offset + 2);
+	uint32_t original_seq_number = ReadUint32(buffer, original_tcp_offset + 4);
+
+	if (original_source_ip == source_ip && original_destination_ip == destination_ip && original_source_port == ntohs(tcp->source_port) && original_destination_port == ntohs(tcp->destination_port) && original_seq_number == ntohl(tcp->seq_number))
+	{
+		return 1;
+	}
+
+	return 0;
+}
+
+/**
  * @brief Определя локалния IPv4 адрес за дадена дестинация.
  *
  * @param destination Указател към адреса на дестинацията.
@@ -427,6 +579,146 @@ int GetSourceIp(const struct sockaddr_in* destination, uint32_t* source_ip)
 
 	close(udp_socket);
 	return 0;
+}
+
+/**
+ * @brief Изчаква TCP или ICMP отговор на TCP заявка.
+ *
+ * @param tcp_socket TCP сокет.
+ * @param icmp_socket ICMP сокет.
+ * @param tcp Изпратено TCP заглавие.
+ * @param source_ip Локален IPv4 адрес.
+ * @param destination_ip IPv4 адрес на дестинацията.
+ * @param start_time Момент на изпращане.
+ * @param reply_address Адрес на отговорилия участник.
+ * @param rtt Измерено време за отговор в ms.
+ * @return 0 при timeout, 1 при Time Exceeded,
+ * 2 при достигане на дестинацията, -1 при грешка.
+ */
+int WaitForTcpProbe(int tcp_socket, int icmp_socket, const struct TcpHeader* tcp, uint32_t source_ip, uint32_t destination_ip, struct timespec start_time, struct in_addr* reply_address,double* rtt)
+{
+	struct pollfd sockets[2] = 
+	{
+		{ .fd = tcp_socket, .events = POLLIN },
+		{ .fd = icmp_socket, .events = POLLIN }
+	};
+
+	while (1)
+	{
+		struct timespec current_time;
+
+		if (clock_gettime(CLOCK_MONOTONIC, &current_time) == -1)
+		{
+			return -1;
+		}
+
+		double remaining_ms = TIMEOUT_MS - CalculateElapsedMs(start_time, current_time);
+
+		if (remaining_ms <= 0)
+		{
+			return 0;
+		}
+
+		int ready = poll(sockets, 2, (int)remaining_ms + 1);
+
+		if (ready == -1)
+		{
+			if (errno == EINTR)
+			{
+				continue;
+			}
+
+			return -1;
+		}
+
+		if (ready == 0)
+		{
+			return 0;
+		}
+
+		for (int i = 0; i < 2; i++)
+		{
+			if (sockets[i].revents &(POLLERR | POLLHUP | POLLNVAL))
+			{
+				if (!(sockets[i].revents & POLLIN))
+				{
+					errno = EIO;
+					return -1;
+				}
+			}
+
+			if (!(sockets[i].revents & POLLIN))
+			{
+				continue;
+			}
+
+			unsigned char buffer[BUFFER_SIZE];
+
+			struct sockaddr_in sender = { 0 };
+			socklen_t sender_length = sizeof(sender);
+
+			ssize_t received_bytes = recvfrom(sockets[i].fd, buffer, sizeof(buffer), MSG_DONTWAIT, (struct sockaddr*)&sender, &sender_length);
+
+			if (received_bytes == -1)
+			{
+				if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+				{
+					continue;
+				}
+
+				return -1;
+			}
+
+			struct timespec end_time;
+
+			if (clock_gettime(CLOCK_MONOTONIC, &end_time) == -1)
+			{
+				return -1;
+			}
+
+			double elapsed = CalculateElapsedMs(start_time, end_time);
+
+			if (elapsed >= TIMEOUT_MS)
+			{
+				return 0;
+			}
+
+			int result = 0;
+
+			if (i == 0)
+			{
+				if (MatchTcpReply(buffer, received_bytes, tcp, source_ip, destination_ip))
+				{
+					result = 2;
+				}
+			}
+			else
+			{
+				if (received_bytes < 20 || (buffer[0] >> 4) != 4)
+				{
+					continue;
+				}
+
+				int ip_length = (buffer[0] & 0x0F) * 4;
+
+				if (ip_length >= 20 && received_bytes >= ip_length + 8 && buffer[9] == IPPROTO_ICMP && buffer[ip_length] == 11 && buffer[ip_length + 1] == 0)
+				{
+					if (MatchTcpTimeExceeded(buffer, received_bytes,ip_length, tcp,source_ip, destination_ip))
+					{
+						result = 1;
+					}
+				}
+			}
+
+			if (result != 0)
+			{
+				*reply_address = sender.sin_addr;
+				*rtt = elapsed;
+
+				return result;
+			}
+		}
+	}
 }
 
 /**
@@ -573,6 +865,17 @@ int main(int argc, char* argv[])
 
 			printf("TCP socket created successfully.\n");
 
+			int icmp_socket = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+
+			if (icmp_socket == -1)
+			{
+				printf("Error: %s\n", strerror(errno));
+				close(tcp_socket);
+				return 1;
+			}
+
+			printf("ICMP socket created successfully.\n");
+
 			struct timeval timeout;
 
 			timeout.tv_sec = 2;
@@ -581,6 +884,36 @@ int main(int argc, char* argv[])
 			if (setsockopt(tcp_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1)
 			{
 				printf("Error: %s\n", strerror(errno));
+				close(icmp_socket);
+				close(tcp_socket);
+				return 1;
+			}
+
+			int ttl = 1;
+
+			if (setsockopt(tcp_socket, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) == -1)
+			{
+				printf("Error: %s\n", strerror(errno));
+				close(icmp_socket);
+				close(tcp_socket);
+				return 1;
+			}
+
+			if (setsockopt(icmp_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1)
+			{
+				printf("Error: %s\n", strerror(errno));
+				close(icmp_socket);
+				close(tcp_socket);
+				return 1;
+			}
+
+			printf("TTL: %d\n", ttl);
+
+			struct timespec start_time;
+
+			if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
+			{
+				close(icmp_socket);
 				close(tcp_socket);
 				return 1;
 			}
@@ -590,97 +923,62 @@ int main(int argc, char* argv[])
 			if (sent_bytes == -1)
 			{
 				printf("Error: %s\n", strerror(errno));
+				close(icmp_socket);
 				close(tcp_socket);
 				return 1;
 			}
 
 			printf("TCP sent bytes: %zd\n", sent_bytes);
 
-			for (int attempt = 0; attempt < 5; attempt++)
+			struct in_addr reply_address = { 0 };
+			double rtt = 0;
+
+			int probe_result = WaitForTcpProbe(
+				tcp_socket,
+				icmp_socket,
+				&tcpHeader,
+				source_ip,
+				destination.sin_addr.s_addr,
+				start_time,
+				&reply_address,
+				&rtt
+			);
+
+			if (probe_result == -1)
 			{
-				unsigned char buffer[BUFFER_SIZE];
+				printf("Error: %s\n", strerror(errno));
+				close(icmp_socket);
+				close(tcp_socket);
+				return 1;
+			}
 
-				struct sockaddr_in sender = { 0 };
-				socklen_t sender_length = sizeof(sender);
+			if (probe_result == 0)
+			{
+				printf("%2d   *\n", ttl);
+			}
+			else
+			{
+				char reply_ip[INET_ADDRSTRLEN];
 
-				ssize_t received_bytes = recvfrom(tcp_socket, buffer, sizeof(buffer), 0, (struct sockaddr*)&sender, &sender_length);
-
-				if (received_bytes == -1)
+				if (inet_ntop(AF_INET, &reply_address, reply_ip,
+					sizeof(reply_ip)) == NULL)
 				{
-					if (errno == EAGAIN || errno == EWOULDBLOCK)
-					{
-						printf("TCP receive timeout.\n");
-					}
-					else
-					{
-						printf("Error: %s\n", strerror(errno));
-					}
-
+					close(icmp_socket);
 					close(tcp_socket);
 					return 1;
 				}
 
-				printf("TCP received bytes: %zd\n", received_bytes);
+				printf("%2d   %-15s   %.3f ms\n", ttl, reply_ip, rtt);
 
-				if (received_bytes < 20 || (buffer[0] >> 4) != 4)
+				if (probe_result == 2)
 				{
-					printf("Error: Invalid IPv4 header.\n");
-					close(tcp_socket);
-					return 1;
-				}
-
-				int ip_header_length = (buffer[0] & 0x0F) * 4;
-
-				if (ip_header_length < 20 || received_bytes < ip_header_length + 20 || buffer[9] != IPPROTO_TCP)
-				{
-					printf("Error: Invalid TCP packet.\n");
-					close(tcp_socket);
-					return 1;
-				}
-
-				printf("IP header length: %d bytes\n", ip_header_length);
-
-				uint16_t received_source_port = ReadUint16(buffer, ip_header_length);
-				uint16_t received_destination_port = ReadUint16(buffer, ip_header_length + 2);
-				uint8_t received_flags = buffer[ip_header_length + 13];
-
-				uint32_t received_ack_number = ReadUint32(buffer, ip_header_length + 8);
-
-				uint32_t received_source_ip;
-				uint32_t received_destination_ip;
-
-				memcpy(&received_source_ip, &buffer[12], 4);
-				memcpy(&received_destination_ip, &buffer[16], 4);
-
-				printf("Received ACK number: %u\n", received_ack_number);
-
-				printf("Received source port: %u\n", received_source_port);
-				printf("Received destination port: %u\n", received_destination_port);
-				printf("Received TCP flags: 0x%02X\n", received_flags);
-
-				if (received_source_ip == destination.sin_addr.s_addr && received_destination_ip == source_ip && received_source_port == ntohs(tcpHeader.destination_port) && received_destination_port == ntohs(tcpHeader.source_port) && (received_flags & TCP_FLAG_ACK) && received_ack_number == ntohl(tcpHeader.seq_number) + 1u)
-				{
-					printf("TCP ports match our request.\n");
-
-					if ((received_flags & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == (TCP_FLAG_SYN | TCP_FLAG_ACK))
-					{
-						printf("SYN-ACK received.\n");
-						break;
-					}
-					else if (received_flags & TCP_FLAG_RST)
-					{
-						printf("RST received.\n");
-						break;
-					}
-				}
-				else
-				{
-					printf("Ignoring unrelated TCP packet.\n");
-					continue;
+					printf("Destination reached.\n");
 				}
 			}
 
+			close(icmp_socket);
 			close(tcp_socket);
+
 			return 0;
 		}
 
@@ -864,9 +1162,7 @@ int main(int argc, char* argv[])
 
 						if (icmp_type == 0 && icmp_code == 0)
 						{
-							if (MatchEchoReply(buffer, ip_header_length,
-								identifier, seq_number,
-								sender.sin_addr, destination.sin_addr))
+							if (MatchEchoReply(buffer, ip_header_length, identifier, seq_number, sender.sin_addr, destination.sin_addr))
 							{
 								printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
 								destination_reached = 1;
@@ -875,8 +1171,7 @@ int main(int argc, char* argv[])
 						}
 						else if (icmp_type == 11 && icmp_code == 0)
 						{
-							if (MatchTimeExceeded(buffer, received_bytes,
-								ip_header_length, identifier, seq_number,
+							if (MatchTimeExceeded(buffer, received_bytes, ip_header_length, identifier, seq_number,
 								destination.sin_addr))
 							{
 								printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
