@@ -52,10 +52,12 @@ struct TcpPseudoHeader
 };
 
 /**
- * @brief Събира две 16-битови числа с обработка на преноса.
- * @param a Първо 16-битово число.
- * @param b Второ 16-битово число.
- * @return 16-битов резултат след обработване на преноса.
+ * @brief Събира две 16-битови числа, като обработва преноса,
+ * ако резултатът надвиши 16 бита.
+ *
+ * @param a Първото число.
+ * @param b Второто число.
+ * @return Полученият 16-битов резултат.
  */
 uint16_t Combine16bit(uint16_t a, uint16_t b)
 {
@@ -72,11 +74,12 @@ uint16_t Combine16bit(uint16_t a, uint16_t b)
 }
 
 /**
- * @brief Изчислява контролната сума на TCP заглавието.
+ * @brief Изчислява контролната сума на TCP заявката,
+ * като използва TCP заглавието и псевдозаглавието.
  *
- * @param pseudo Указател към TCP псевдозаглавието.
+ * @param pseudo Указтел към псевдозаглавието.
  * @param tcp Указател към TCP заглавието.
- * @return Контролна сума в локлен байтов ред.
+ * @return Контролна сума в локален байтов ред.
  */
 uint16_t CalculateTcpChecksum(const struct TcpPseudoHeader* pseudo, const struct TcpHeader* tcp)
 {
@@ -108,12 +111,12 @@ uint16_t CalculateTcpChecksum(const struct TcpPseudoHeader* pseudo, const struct
 /**
  * @brief Изчислява контролната сума на ICMP съобщението.
  *
- * Обединява байтовете в 16-битови думи, събира ги
- * с обработка на преноса и инвертира получения резултат.
+ * Събира байтовете по двойки като 16-битови числа
+ * и накрая инвертира получената сума.
  *
  * @param strc Указател към ICMP заглавието.
  * @param count Брой байтове за обработване.
- * @return 16-битова контролна сума в локален байтов ред.
+ * @return Контролна сума в локален байтов ред.
  */
 uint16_t CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
 {
@@ -139,9 +142,10 @@ uint16_t CalculateIcmpChecksum(const struct IcmpEchoHeader* strc, size_t count)
 }
 
 /**
- * @brief Проверява дали IP адресът е валиден
- * @param args Указател към текстов низ с IP адреса
- * @return 1 при валиден IP адрес и 0 при невалиден
+ * @brief Проверява формата на подадения IPv4 адрес.
+ *
+ * @param args Текстов низ с IP адреса.
+ * @return 1 при правилен формат и 0 при невалиден адрес.
  */
 int CheckIp(const char* args)
 {
@@ -203,7 +207,8 @@ int CheckIp(const char* args)
 }
 
 /**
- * @brief Изчислява изминалото време между два момента.
+ * @brief Изчислява разликата между два момента от време.
+ *
  * @param start Начален момент.
  * @param end Краен момент.
  * @return Изминалото време в милисекунди.
@@ -222,13 +227,11 @@ double CalculateElapsedMs(struct timespec start, struct timespec end)
 }
 
 /**
- * @brief Подготвя ICMP Echo Request за изпращане.
- *
- * Обновява поредния номер и преизчислява
- * контролната сума на ICMP заглавието.
+ * @brief Подготвя ICMP заявката за изпращане,
+ * като сменя поредния номер и преизчислява контролната сума.
  *
  * @param header Указател към ICMP заглавието.
- * @param seq_number Пореден номер на заявката.
+ * @param seq_number Новият пореден номер на заявката.
  */
 void PrepareIcmpProbe(struct IcmpEchoHeader* header, uint16_t seq_number)
 {
@@ -241,14 +244,13 @@ void PrepareIcmpProbe(struct IcmpEchoHeader* header, uint16_t seq_number)
 }
 
 /**
- * @brief Извлича 16-битово число от два последователни байта.
+ * @brief Обединява два последователни байта в едно 16-битово число.
  *
- * Преобразува числото от мрежов в локален байтов ред.
- * Изисква предварителна проверка на границите на масива.
+ * Преди извикването трябва да е проверена дължината на масива.
  *
- * @param buffer Указател към масива с байтове.
- * @param offset Начална позиция в масива.
- * @return Извлеченото 16-битово число.
+ * @param buffer Масив с байтовете.
+ * @param offset Позиция на първия байт.
+ * @return Полученото число в локален байтов ред.
  */
 uint16_t ReadUint16(const unsigned char* buffer, int offset)
 {
@@ -261,13 +263,13 @@ uint16_t ReadUint16(const unsigned char* buffer, int offset)
 }
 
 /**
- * @brief Извлича 32-битово число от четири последователни байта.
+ * @brief Обединява четири последователни байта в едно 32-битово число.
  *
- * Изисква предварителна проверка на границите на масива.
+ * Преди извикването трябва да е проверена дължината на масива.
  *
- * @param buffer Указател към масива с байтове.
- * @param offset Начална позиция в масива.
- * @return 32-битово число в локален байтов ред.
+ * @param buffer Масив с байтовете.
+ * @param offset Позиция на първия байт.
+ * @return Полученото число в локален байтов ред.
  */
 uint32_t ReadUint32(const unsigned char* buffer, int offset)
 {
@@ -282,16 +284,16 @@ uint32_t ReadUint32(const unsigned char* buffer, int offset)
 }
 
 /**
- * @brief Проверява дали TCP отговорът съответства
- * на изпратената SYN заявка.
+ * @brief Проверява дали полученият TCP отговор е за нашата SYN заявка.
+ *
+ * Проверява IP адресите, портовете, ACK номера и TCP флаговете.
  *
  * @param buffer Полученият IPv4 пакет.
  * @param received_bytes Брой получени байтове.
  * @param tcp Указател към изпратеното TCP заглавие.
- * @param source_ip Локален IPv4 адрес в мрежов байтов ред.
- * @param destination_ip IPv4 адрес на дестинацията
- * в мрежов байтов ред.
- * @return 1 при съвпадение, 0 при несъвпадение.
+ * @param source_ip Локален IP адрес в мрежов байтов ред.
+ * @param destination_ip IP адрес на дестинацията в мрежов байтов ред.
+ * @return 1 ако отговорът е за нашата заявка, в противен случай 0.
  */
 int MatchTcpReply(
 	const unsigned char* buffer,
@@ -355,18 +357,18 @@ int MatchTcpReply(
 }
 
 /**
- * @brief Проверява дали ICMP Echo Reply съответства
- * на изпратената заявка.
+ * @brief Проверява дали полученият ICMP Echo Reply
+ * е отговор на нашата заявка.
  *
- * Изисква предварително проверени IPv4 и ICMP заглавия.
+ * Дължината на IP и ICMP заглавията трябва да е проверена предварително.
  *
  * @param buffer Полученият пакет.
- * @param ip_header_length Дължина на IPv4 заглавието.
+ * @param ip_header_length Размер на IP заглавието в байтове.
  * @param identifier Идентификатор на заявката.
  * @param seq_number Пореден номер на заявката.
  * @param sender_address IP адрес на подателя.
  * @param destination_address IP адрес на дестинацията.
- * @return 1 при съвпадение, 0 при несъвпадение.
+ * @return 1 при съвпадение и 0 при несъвпадение.
  */
 int MatchEchoReply(const unsigned char* buffer, int ip_header_length, uint16_t identifier, uint16_t seq_number, struct in_addr sender_address, struct in_addr destination_address)
 {
@@ -383,20 +385,19 @@ int MatchEchoReply(const unsigned char* buffer, int ip_header_length, uint16_t i
 }
 
 /**
- * @brief Проверява дали ICMP Time Exceeded съответства
- * на изпратената заявка.
+ * @brief Проверява дали ICMP Time Exceeded е получен
+ * в резултат на изпратената от нас ICMP заявка.
  *
- * Анализира оригиналните IPv4 и ICMP заглавия,
- * съдържащи се в получения ICMP отговор.
+ * Проверката се прави чрез оригиналния пакет,
+ * който се съдържа в ICMP отговора.
  *
  * @param buffer Полученият пакет.
  * @param received_bytes Брой получени байтове.
- * @param ip_header_length Дължина на външното IPv4 заглавие.
- * @param identifier Идентификатор на заявката.
+ * @param ip_header_length Размер на външното IP заглавие.
+ * @param identifier Идентификатор на нашата заявка.
  * @param seq_number Пореден номер на заявката.
  * @param destination_address IP адрес на дестинацията.
- * @return 1 при съвпадение, 0 при несъвпадение
- * или недостатъчна дължина на пакета.
+ * @return 1 при съвпадение, 0 при несъвпадение или невалидни данни.
  */
 int MatchTimeExceeded(const unsigned char* buffer, ssize_t received_bytes, int ip_header_length, uint16_t identifier, uint16_t seq_number, struct in_addr destination_address)
 {
@@ -462,17 +463,19 @@ int MatchTimeExceeded(const unsigned char* buffer, ssize_t received_bytes, int i
 }
 
 /**
- * @brief Проверява дали ICMP Time Exceeded съдържа
- * изпратената TCP заявка.
+ * @brief Проверява дали ICMP Time Exceeded се отнася
+ * за изпратената от нас TCP заявка.
  *
- * @param buffer Полученият ICMP пакет.
+ * Извлича данните от оригиналния пакет и ги сравнява
+ * с тези на нашата заявка.
+ *
+ * @param buffer Полученият пакет.
  * @param received_bytes Брой получени байтове.
- * @param ip_header_length Дължина на външното IPv4 заглавие.
+ * @param ip_header_length Размер на външното IP заглавие.
  * @param tcp Указател към изпратеното TCP заглавие.
- * @param source_ip Локален IPv4 адрес в мрежов байтов ред.
- * @param destination_ip IPv4 адрес на дестинацията
- * в мрежов байтов ред.
- * @return 1 при съвпадение, 0 при несъвпадение.
+ * @param source_ip Локален IP адрес в мрежов байтов ред.
+ * @param destination_ip IP адрес на дестинацията в мрежов байтов ред.
+ * @return 1 при съвпадение, в противен случай 0.
  */
 int MatchTcpTimeExceeded(
 	const unsigned char* buffer,
@@ -540,11 +543,15 @@ int MatchTcpTimeExceeded(
 }
 
 /**
- * @brief Определя локалния IPv4 адрес за дадена дестинация.
+ * @brief Намира локалния IP адрес, който ще се използва
+ * при изпращане на пакет към дадената дестинация.
  *
- * @param destination Указател към адреса на дестинацията.
- * @param source_ip Указател за записване на локалния IPv4 адрес.
- * @return 0 при успех, -1 при грешка.
+ * За целта използва UDP сокет.
+ *
+ * @param destination Адрес на дестинацията.
+ * @param source_ip Указател, в който се записва намереният IP адрес
+ * в мрежов байтов ред.
+ * @return 0 при успех и -1 при грешка.
  */
 int GetSourceIp(const struct sockaddr_in* destination, uint32_t* source_ip)
 {
@@ -582,18 +589,21 @@ int GetSourceIp(const struct sockaddr_in* destination, uint32_t* source_ip)
 }
 
 /**
- * @brief Изчаква TCP или ICMP отговор на TCP заявка.
+ * @brief Изчаква отговор на изпратената TCP заявка.
+ *
+ * Чрез poll() следи едновременно TCP и ICMP сокетите.
+ * Пропуска пакетите, които не са за нашата заявка.
  *
  * @param tcp_socket TCP сокет.
  * @param icmp_socket ICMP сокет.
- * @param tcp Изпратено TCP заглавие.
- * @param source_ip Локален IPv4 адрес.
- * @param destination_ip IPv4 адрес на дестинацията.
- * @param start_time Момент на изпращане.
- * @param reply_address Адрес на отговорилия участник.
- * @param rtt Измерено време за отговор в ms.
+ * @param tcp Указател към изпратеното TCP заглавие.
+ * @param source_ip Локален IP адрес в мрежов байтов ред.
+ * @param destination_ip IP адрес на дестинацията в мрежов байтов ред.
+ * @param start_time Момент на изпращане на заявката.
+ * @param reply_address Тук се записва IP адресът на подателя на отговора.
+ * @param rtt Тук се записва времето за отговор в милисекунди.
  * @return 0 при timeout, 1 при Time Exceeded,
- * 2 при достигане на дестинацията, -1 при грешка.
+ * 2 при достигната дестинация и -1 при грешка.
  */
 int WaitForTcpProbe(int tcp_socket, int icmp_socket, const struct TcpHeader* tcp, uint32_t source_ip, uint32_t destination_ip, struct timespec start_time, struct in_addr* reply_address, double* rtt)
 {
@@ -722,10 +732,14 @@ int WaitForTcpProbe(int tcp_socket, int icmp_socket, const struct TcpHeader* tcp
 }
 
 /**
- * @brief Проследява маршрута до дестинацията чрез TCP SYN пакети.
+ * @brief Проследява маршрута до даден IP адрес чрез TCP.
  *
- * @param destination Структура с IPv4 адреса на дестинацията.
- * @return 0 при успешно изпълнение, ненулева стойност при грешка.
+ * Изпраща TCP SYN пакети, като постепенно увеличава TTL.
+ * Принтира IP адресите на маршрутизаторите и времето за отговор.
+ * Спира при достигане на дестинацията или максималния брой преходи.
+ *
+ * @param destination Адрес на дестинацията.
+ * @return 0 при нормално приключване, 1 при грешка.
  */
 int TraceTcp(struct sockaddr_in destination)
 {
@@ -895,10 +909,14 @@ int TraceTcp(struct sockaddr_in destination)
 }
 
 /**
- * @brief Проследява маршрута до дестинацията чрез ICMP Echo Request пакети.
+ * @brief Проследява маршрута до даден IP адрес чрез ICMP.
  *
- * @param destination Структура с IPv4 адреса на дестинацията.
- * @return 0 при успешно изпълнение, ненулева стойност при грешка.
+ * Изпраща ICMP Echo Request пакети с постепенно увеличаване на TTL.
+ * При получен отговор принтира IP адреса и времето за отговор,
+ * а при липса на отговор принтира звездичка.
+ *
+ * @param destination Адрес на дестинацията.
+ * @return 0 при нормално приключване, 1 при грешка.
  */
 int TraceIcmp(struct sockaddr_in destination)
 {
@@ -1143,18 +1161,13 @@ int TraceIcmp(struct sockaddr_in destination)
 /**
  * @brief Основна функция на програмата zhtr.
  *
- * Валидира IPv4 адреса, създава ICMP raw сокет
- * и изпраща ICMP Echo Request пакети с постепенно
- * увеличаване на TTL.
- *
- * Обработва получените ICMP отговори, измерва RTT
- * и извежда междинните маршрутизатори до достигане
- * на дестинацията или максималния брой преходи.
+ * Проверява подадените аргументи и IPv4 адреса.
+ * В зависимост от избрания протокол извиква TraceIcmp()
+ * или TraceTcp(). По подразбиране се използва ICMP.
  *
  * @param argc Брой аргументи от командния ред.
- * @param argv Масив от аргументите на командния ред.
- * @return 0 при нормално приключване,
- * ненулева стойност при грешка.
+ * @param argv Масив с аргументите от командния ред.
+ * @return 0 при нормално приключване, ненулева стойност при грешка.
  */
 int main(int argc, char* argv[])
 {
@@ -1184,12 +1197,6 @@ int main(int argc, char* argv[])
 	}
 
 	printf("Used protocol: %s\n", protocol);
-
-	if (argc < 2)
-	{
-		printf("Error: No destination specified.\n");
-		return 1;
-	}
 
 	int result = CheckIp(argv[1]);
 
