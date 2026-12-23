@@ -889,16 +889,6 @@ int main(int argc, char* argv[])
 				return 1;
 			}
 
-			int ttl = 1;
-
-			if (setsockopt(tcp_socket, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) == -1)
-			{
-				printf("Error: %s\n", strerror(errno));
-				close(icmp_socket);
-				close(tcp_socket);
-				return 1;
-			}
-
 			if (setsockopt(icmp_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1)
 			{
 				printf("Error: %s\n", strerror(errno));
@@ -907,75 +897,102 @@ int main(int argc, char* argv[])
 				return 1;
 			}
 
-			printf("TTL: %d\n", ttl);
+			int destination_reached = 0;
 
-			struct timespec start_time;
-
-			if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
+			for (int ttl = 1; ttl <= MAX_HOPS; ttl++)
 			{
-				close(icmp_socket);
-				close(tcp_socket);
-				return 1;
-			}
+				tcpHeader.seq_number = htonl((uint32_t)ttl);
+				tcpHeader.checksum = 0;
+				tcpHeader.checksum = htons(CalculateTcpChecksum(&pseudoHeader, &tcpHeader));
 
-			ssize_t sent_bytes = sendto(tcp_socket, &tcpHeader, sizeof(tcpHeader), 0, (struct sockaddr*)&destination, sizeof(destination));
+				if (setsockopt(tcp_socket, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) == -1)
+				{
+					printf("Error: %s\n", strerror(errno));
+					close(icmp_socket);
+					close(tcp_socket);
+					return 1;
+				}
 
-			if (sent_bytes == -1)
-			{
-				printf("Error: %s\n", strerror(errno));
-				close(icmp_socket);
-				close(tcp_socket);
-				return 1;
-			}
 
-			printf("TCP sent bytes: %zd\n", sent_bytes);
+				printf("TTL: %d\n", ttl);
 
-			struct in_addr reply_address = { 0 };
-			double rtt = 0;
+				struct timespec start_time;
 
-			int probe_result = WaitForTcpProbe(
-				tcp_socket,
-				icmp_socket,
-				&tcpHeader,
-				source_ip,
-				destination.sin_addr.s_addr,
-				start_time,
-				&reply_address,
-				&rtt
-			);
-
-			if (probe_result == -1)
-			{
-				printf("Error: %s\n", strerror(errno));
-				close(icmp_socket);
-				close(tcp_socket);
-				return 1;
-			}
-
-			if (probe_result == 0)
-			{
-				printf("%2d   *\n", ttl);
-			}
-			else
-			{
-				char reply_ip[INET_ADDRSTRLEN];
-
-				if (inet_ntop(AF_INET, &reply_address, reply_ip,
-					sizeof(reply_ip)) == NULL)
+				if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
 				{
 					close(icmp_socket);
 					close(tcp_socket);
 					return 1;
 				}
 
-				printf("%2d   %-15s   %.3f ms\n", ttl, reply_ip, rtt);
+				ssize_t sent_bytes = sendto(tcp_socket, &tcpHeader, sizeof(tcpHeader), 0, (struct sockaddr*)&destination, sizeof(destination));
 
-				if (probe_result == 2)
+				if (sent_bytes == -1)
 				{
-					printf("Destination reached.\n");
+					printf("Error: %s\n", strerror(errno));
+					close(icmp_socket);
+					close(tcp_socket);
+					return 1;
+				}
+
+				printf("TCP sent bytes: %zd\n", sent_bytes);
+
+				struct in_addr reply_address = { 0 };
+				double rtt = 0;
+
+				int probe_result = WaitForTcpProbe(
+					tcp_socket,
+					icmp_socket,
+					&tcpHeader,
+					source_ip,
+					destination.sin_addr.s_addr,
+					start_time,
+					&reply_address,
+					&rtt
+				);
+
+				if (probe_result == -1)
+				{
+					printf("Error: %s\n", strerror(errno));
+					close(icmp_socket);
+					close(tcp_socket);
+					return 1;
+				}
+
+				if (probe_result == 0)
+				{
+					printf("%2d   *\n", ttl);
+				}
+				else
+				{
+					char reply_ip[INET_ADDRSTRLEN];
+
+					if (inet_ntop(AF_INET, &reply_address, reply_ip,
+						sizeof(reply_ip)) == NULL)
+					{
+						close(icmp_socket);
+						close(tcp_socket);
+						return 1;
+					}
+
+					printf("%2d   %-15s   %.3f ms\n", ttl, reply_ip, rtt);
+
+					if (probe_result == 2)
+					{
+						destination_reached = 1;
+						break;
+					}
 				}
 			}
 
+			if (destination_reached == 1)
+			{
+				printf("Destination reached.\n");
+			}
+			else
+			{
+				printf("Maximum hop limit reached.\n");
+			}
 			close(icmp_socket);
 			close(tcp_socket);
 
