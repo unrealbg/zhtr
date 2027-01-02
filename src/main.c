@@ -1161,14 +1161,79 @@ int TraceIcmp(struct sockaddr_in destination)
 }
 
 /**
+ * @brief Проверява дали ICMP съобщението се отнася
+ *        за изпратената UDP заявка.
+ * @return 0 при несъвпадение, 1 при Time Exceeded,
+ *         2 при достигане на дестинацията.
+ */
+int MatchUdpIcmpReply(const unsigned char* buffer, ssize_t received_bytes,uint16_t source_port, uint16_t destination_port, struct in_addr destination_address, struct in_addr sender_address)
+{
+	if (received_bytes < 20 || (buffer[0] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	int outer_ip_length = (buffer[0] & 15) * 4;
+
+	if (outer_ip_length < 20 || received_bytes < outer_ip_length + 8 + 20 + 8 || buffer[9] != IPPROTO_ICMP || (ReadUint16(buffer, 6) & 0x1FFF) != 0)
+	{
+		return 0;
+	}
+
+	uint8_t type = buffer[outer_ip_length];
+	uint8_t code = buffer[outer_ip_length + 1];
+
+	if (!((type == 11 && code == 0) || (type == 3 && code == 3)))
+	{
+		return 0;
+	}
+
+	int inner_ip_offset = outer_ip_length + 8;
+
+	if ((buffer[inner_ip_offset] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	int inner_ip_length = (buffer[inner_ip_offset] & 15) * 4;
+
+	if (inner_ip_length < 20 || received_bytes < inner_ip_offset + inner_ip_length + 8 || buffer[inner_ip_offset + 9] != IPPROTO_UDP || (ReadUint16(buffer, inner_ip_offset + 6) & 0x1FFF) != 0)
+	{
+		return 0;
+	}
+
+	if (memcmp(buffer + inner_ip_offset + 16, &destination_address.s_addr, 4) != 0)
+	{
+		return 0;
+	}
+
+	int udp_offset = inner_ip_offset + inner_ip_length;
+
+	if (ReadUint16(buffer, udp_offset) != source_port || ReadUint16(buffer, udp_offset + 2) != destination_port)
+	{
+		return 0;
+	}
+
+	if (type == 11 && code == 0)
+	{
+		return 1;
+	}
+
+	if (type == 3 && code == 3 && sender_address.s_addr == destination_address.s_addr)
+	{
+		return 2;
+	}
+
+	return 0;
+}
+
+/**
  * @brief Проследява маршрут чрез UDP заявки и ICMP отговори.
  * @param destination IPv4 адрес на крайната дестинация.
  * @return 0 при успех, 1 при грешка.
  */
 int TraceUdp(struct sockaddr_in destination)
 {
-	(void)destination;
-
 	int udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (udp_socket < 0)
 	{
@@ -1184,7 +1249,53 @@ int TraceUdp(struct sockaddr_in destination)
 		return 1;
 	}
 
-	printf("UDP and ICMP sockets created successfully.\n");
+	struct sockaddr_in source = { 0 };
+	source.sin_family = AF_INET;
+	source.sin_addr.s_addr = htonl(INADDR_ANY);
+	source.sin_port = htons(0);
+
+	if (bind(udp_socket, (struct sockaddr*)&source, sizeof(source)) < 0)
+	{
+		perror("bind");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	socklen_t source_length = sizeof(source);
+	if (getsockname(udp_socket, (struct sockaddr*)&source, &source_length) < 0)
+	{
+		perror("getsockname");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	uint16_t source_port = ntohs(source.sin_port);
+
+	int ttl = 1;
+	if (setsockopt(udp_socket, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) < 0)
+	{
+		perror("setsockopt IP_TTL");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	destination.sin_port = htons(UDP_BASE_PORT);
+	unsigned char payload = 0;
+
+	ssize_t sent_bytes = sendto(udp_socket, &payload, sizeof(payload), 0, (struct sockaddr*)&destination, sizeof(destination));
+
+	if (sent_bytes < 0)
+	{
+		perror("sendto");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	printf("UDP probe sent: TTL=%d, source port=%u, destination port=%u\n", ttl, (unsigned int)source_port, (unsigned int)UDP_BASE_PORT);
 
 	close(icmp_socket);
 	close(udp_socket);
