@@ -18,6 +18,8 @@
 #define TCP_FLAG_SYN 0x02
 #define TCP_FLAG_ACK 0x10
 #define TCP_FLAG_RST 0x04
+#define PROTO_UDP "--udp"
+#define UDP_BASE_PORT 33434
 
 struct IcmpEchoHeader
 {
@@ -1159,6 +1161,37 @@ int TraceIcmp(struct sockaddr_in destination)
 }
 
 /**
+ * @brief Проследява маршрут чрез UDP заявки и ICMP отговори.
+ * @param destination IPv4 адрес на крайната дестинация.
+ * @return 0 при успех, 1 при грешка.
+ */
+int TraceUdp(struct sockaddr_in destination)
+{
+	(void)destination;
+
+	int udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (udp_socket < 0)
+	{
+		perror("UDP socket");
+		return 1;
+	}
+
+	int icmp_socket = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+	if (icmp_socket < 0)
+	{
+		perror("ICMP socket");
+		close(udp_socket);
+		return 1;
+	}
+
+	printf("UDP and ICMP sockets created successfully.\n");
+
+	close(icmp_socket);
+	close(udp_socket);
+	return 0;
+}
+
+/**
  * @brief Основна функция на програмата zhtr.
  *
  * Проверява подадените аргументи и IPv4 адреса.
@@ -1173,7 +1206,7 @@ int main(int argc, char* argv[])
 {
 	if (argc < 2 || argc > 3)
 	{
-		printf("Usage: %s <IP address> [%s|%s]\n", argv[0], PROTO_ICMP, PROTO_TCP);
+		printf("Usage: %s <IP address> [%s|%s|%s]\n", argv[0], PROTO_ICMP, PROTO_TCP, PROTO_UDP);
 		return 1;
 	}
 
@@ -1188,6 +1221,10 @@ int main(int argc, char* argv[])
 		else if (strcmp(argv[2], PROTO_TCP) == 0)
 		{
 			protocol = PROTO_TCP;
+		}
+		else if (strcmp(argv[2], PROTO_UDP) == 0)
+		{
+			protocol = PROTO_UDP;
 		}
 		else
 		{
@@ -1220,6 +1257,11 @@ int main(int argc, char* argv[])
 		if (strcmp(protocol, PROTO_TCP) == 0)
 		{
 			return TraceTcp(destination);
+		}
+
+		if (strcmp(protocol, PROTO_UDP) == 0)
+		{
+			return TraceUdp(destination);
 		}
 
 		return TraceIcmp(destination);
