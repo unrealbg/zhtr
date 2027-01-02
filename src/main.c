@@ -1228,6 +1228,103 @@ int MatchUdpIcmpReply(const unsigned char* buffer, ssize_t received_bytes,uint16
 }
 
 /**
+ * @brief Изчаква ICMP отговор на UDP заявка.
+ * @return 0 при изтекло време, 1 при междинен възел,
+ *         2 при достигната дестинация, -1 при грешка.
+ */
+int WaitForUdpProbe(int icmp_socket,
+	uint16_t source_port, uint16_t destination_port,
+	struct in_addr destination_address,
+	struct timespec start_time,
+	struct in_addr* reply_address, double* rtt)
+{
+	struct pollfd socket_info = {
+		.fd = icmp_socket,
+		.events = POLLIN
+	};
+
+	while (1)
+	{
+		struct timespec current_time;
+		if (clock_gettime(CLOCK_MONOTONIC, &current_time) == -1)
+		{
+			return -1;
+		}
+
+		double remaining_ms = TIMEOUT_MS - CalculateElapsedMs(start_time, current_time);
+
+		if (remaining_ms <= 0)
+		{
+			 return 0;
+		}
+
+		int ready = poll(&socket_info, 1, (int)remaining_ms + 1);
+
+		if (ready == -1)
+		{
+			if (errno == EINTR) 
+			{
+				continue;
+			}
+
+			return -1;
+		}
+
+		if (ready == 0)
+		{
+			return 0;
+		}
+
+		if (!(socket_info.revents & POLLIN))
+		{
+			if (socket_info.revents & (POLLERR | POLLHUP | POLLNVAL))
+			{
+				errno = EIO;
+				return -1;
+			}
+			continue;
+		}
+
+		unsigned char buffer[BUFFER_SIZE];
+		struct sockaddr_in sender = { 0 };
+		socklen_t sender_length = sizeof(sender);
+
+		ssize_t received_bytes = recvfrom(icmp_socket, buffer, sizeof(buffer), MSG_DONTWAIT, (struct sockaddr*)&sender, &sender_length);
+
+		if (received_bytes == -1)
+		{
+			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+			{
+				continue;
+			}
+
+			return -1;
+		}
+
+		struct timespec end_time;
+		if (clock_gettime(CLOCK_MONOTONIC, &end_time) == -1)
+		{
+			return -1;
+		}
+
+		double elapsed = CalculateElapsedMs(start_time, end_time);
+		if (elapsed >= TIMEOUT_MS)
+		{
+			return 0;
+		}
+
+		int result = MatchUdpIcmpReply(buffer, received_bytes, source_port, destination_port, destination_address, sender.sin_addr);
+
+		if (result != 0)
+		{
+			*reply_address = sender.sin_addr;
+			*rtt = elapsed;
+			return result;
+		}
+	}
+}
+
+/**
  * @brief Проследява маршрут чрез UDP заявки и ICMP отговори.
  * @param destination IPv4 адрес на крайната дестинация.
  * @return 0 при успех, 1 при грешка.
@@ -1285,6 +1382,15 @@ int TraceUdp(struct sockaddr_in destination)
 	destination.sin_port = htons(UDP_BASE_PORT);
 	unsigned char payload = 0;
 
+	struct timespec start_time;
+	if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
+	{
+		perror("clock_gettime");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
 	ssize_t sent_bytes = sendto(udp_socket, &payload, sizeof(payload), 0, (struct sockaddr*)&destination, sizeof(destination));
 
 	if (sent_bytes < 0)
@@ -1295,7 +1401,38 @@ int TraceUdp(struct sockaddr_in destination)
 		return 1;
 	}
 
-	printf("UDP probe sent: TTL=%d, source port=%u, destination port=%u\n", ttl, (unsigned int)source_port, (unsigned int)UDP_BASE_PORT);
+	struct in_addr reply_address;
+	double rtt = 0;
+
+	int result = WaitForUdpProbe(icmp_socket, source_port,
+		ntohs(destination.sin_port), destination.sin_addr,
+		start_time, &reply_address, &rtt);
+
+	if (result < 0)
+	{
+		perror("WaitForUdpProbe");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	if (result == 0)
+	{
+		printf("%2d   *\n", ttl);
+	}
+	else
+	{
+		char sender_ip[INET_ADDRSTRLEN];
+		if (inet_ntop(AF_INET, &reply_address, sender_ip, sizeof(sender_ip)) == NULL)
+		{
+			perror("inet_ntop");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
+
+		printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
+	}
 
 	close(icmp_socket);
 	close(udp_socket);
