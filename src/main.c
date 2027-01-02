@@ -1370,58 +1370,60 @@ int TraceUdp(struct sockaddr_in destination)
 
 	uint16_t source_port = ntohs(source.sin_port);
 
-	int ttl = 1;
-	if (setsockopt(udp_socket, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) < 0)
+	int reached = 0;
+
+	for (int ttl = 1; ttl <= MAX_HOPS; ttl++)
 	{
-		perror("setsockopt IP_TTL");
-		close(icmp_socket);
-		close(udp_socket);
-		return 1;
-	}
+		if (setsockopt(udp_socket, IPPROTO_IP, IP_TTL,
+			&ttl, sizeof(ttl)) < 0)
+		{
+			perror("setsockopt IP_TTL");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
 
-	destination.sin_port = htons(UDP_BASE_PORT);
-	unsigned char payload = 0;
+		uint16_t destination_port = UDP_BASE_PORT + ttl - 1;
+		destination.sin_port = htons(destination_port);
+		unsigned char payload = 0;
 
-	struct timespec start_time;
-	if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
-	{
-		perror("clock_gettime");
-		close(icmp_socket);
-		close(udp_socket);
-		return 1;
-	}
+		struct timespec start_time;
+		if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
+		{
+			perror("clock_gettime");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
 
-	ssize_t sent_bytes = sendto(udp_socket, &payload, sizeof(payload), 0, (struct sockaddr*)&destination, sizeof(destination));
+		if (sendto(udp_socket, &payload, sizeof(payload), 0,
+			(struct sockaddr*)&destination, sizeof(destination)) < 0)
+		{
+			perror("sendto");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
 
-	if (sent_bytes < 0)
-	{
-		perror("sendto");
-		close(icmp_socket);
-		close(udp_socket);
-		return 1;
-	}
+		struct in_addr reply_address;
+		double rtt = 0;
 
-	struct in_addr reply_address;
-	double rtt = 0;
+		int result = WaitForUdpProbe(icmp_socket, source_port, destination_port, destination.sin_addr, start_time, &reply_address, &rtt);
 
-	int result = WaitForUdpProbe(icmp_socket, source_port,
-		ntohs(destination.sin_port), destination.sin_addr,
-		start_time, &reply_address, &rtt);
+		if (result < 0)
+		{
+			perror("WaitForUdpProbe");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
 
-	if (result < 0)
-	{
-		perror("WaitForUdpProbe");
-		close(icmp_socket);
-		close(udp_socket);
-		return 1;
-	}
+		if (result == 0)
+		{
+			printf("%2d   *\n", ttl);
+			continue;
+		}
 
-	if (result == 0)
-	{
-		printf("%2d   *\n", ttl);
-	}
-	else
-	{
 		char sender_ip[INET_ADDRSTRLEN];
 		if (inet_ntop(AF_INET, &reply_address, sender_ip, sizeof(sender_ip)) == NULL)
 		{
@@ -1432,6 +1434,21 @@ int TraceUdp(struct sockaddr_in destination)
 		}
 
 		printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
+
+		if (result == 2)
+		{
+			reached = 1;
+			break;
+		}
+	}
+
+	if (reached)
+	{
+		printf("Destination reached.\n");
+	}
+	else
+	{
+		printf("Maximum hop limit reached.\n");
 	}
 
 	close(icmp_socket);
