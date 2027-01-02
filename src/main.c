@@ -18,6 +18,8 @@
 #define TCP_FLAG_SYN 0x02
 #define TCP_FLAG_ACK 0x10
 #define TCP_FLAG_RST 0x04
+#define PROTO_UDP "--udp"
+#define UDP_BASE_PORT 33434
 
 struct IcmpEchoHeader
 {
@@ -1159,11 +1161,307 @@ int TraceIcmp(struct sockaddr_in destination)
 }
 
 /**
+ * @brief Проверява дали ICMP съобщението се отнася
+ *        за изпратената UDP заявка.
+ * @return 0 при несъвпадение, 1 при Time Exceeded,
+ *         2 при достигане на дестинацията.
+ */
+int MatchUdpIcmpReply(const unsigned char* buffer, ssize_t received_bytes,uint16_t source_port, uint16_t destination_port, struct in_addr destination_address, struct in_addr sender_address)
+{
+	if (received_bytes < 20 || (buffer[0] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	int outer_ip_length = (buffer[0] & 15) * 4;
+
+	if (outer_ip_length < 20 || received_bytes < outer_ip_length + 8 + 20 + 8 || buffer[9] != IPPROTO_ICMP || (ReadUint16(buffer, 6) & 0x1FFF) != 0)
+	{
+		return 0;
+	}
+
+	uint8_t type = buffer[outer_ip_length];
+	uint8_t code = buffer[outer_ip_length + 1];
+
+	if (!((type == 11 && code == 0) || (type == 3 && code == 3)))
+	{
+		return 0;
+	}
+
+	int inner_ip_offset = outer_ip_length + 8;
+
+	if ((buffer[inner_ip_offset] >> 4) != 4)
+	{
+		return 0;
+	}
+
+	int inner_ip_length = (buffer[inner_ip_offset] & 15) * 4;
+
+	if (inner_ip_length < 20 || received_bytes < inner_ip_offset + inner_ip_length + 8 || buffer[inner_ip_offset + 9] != IPPROTO_UDP || (ReadUint16(buffer, inner_ip_offset + 6) & 0x1FFF) != 0)
+	{
+		return 0;
+	}
+
+	if (memcmp(buffer + inner_ip_offset + 16, &destination_address.s_addr, 4) != 0)
+	{
+		return 0;
+	}
+
+	int udp_offset = inner_ip_offset + inner_ip_length;
+
+	if (ReadUint16(buffer, udp_offset) != source_port || ReadUint16(buffer, udp_offset + 2) != destination_port)
+	{
+		return 0;
+	}
+
+	if (type == 11 && code == 0)
+	{
+		return 1;
+	}
+
+	if (type == 3 && code == 3 && sender_address.s_addr == destination_address.s_addr)
+	{
+		return 2;
+	}
+
+	return 0;
+}
+
+/**
+ * @brief Изчаква ICMP отговор на UDP заявка.
+ * @return 0 при изтекло време, 1 при междинен възел,
+ *         2 при достигната дестинация, -1 при грешка.
+ */
+int WaitForUdpProbe(int icmp_socket,
+	uint16_t source_port, uint16_t destination_port,
+	struct in_addr destination_address,
+	struct timespec start_time,
+	struct in_addr* reply_address, double* rtt)
+{
+	struct pollfd socket_info = {
+		.fd = icmp_socket,
+		.events = POLLIN
+	};
+
+	while (1)
+	{
+		struct timespec current_time;
+		if (clock_gettime(CLOCK_MONOTONIC, &current_time) == -1)
+		{
+			return -1;
+		}
+
+		double remaining_ms = TIMEOUT_MS - CalculateElapsedMs(start_time, current_time);
+
+		if (remaining_ms <= 0)
+		{
+			 return 0;
+		}
+
+		int ready = poll(&socket_info, 1, (int)remaining_ms + 1);
+
+		if (ready == -1)
+		{
+			if (errno == EINTR) 
+			{
+				continue;
+			}
+
+			return -1;
+		}
+
+		if (ready == 0)
+		{
+			return 0;
+		}
+
+		if (!(socket_info.revents & POLLIN))
+		{
+			if (socket_info.revents & (POLLERR | POLLHUP | POLLNVAL))
+			{
+				errno = EIO;
+				return -1;
+			}
+			continue;
+		}
+
+		unsigned char buffer[BUFFER_SIZE];
+		struct sockaddr_in sender = { 0 };
+		socklen_t sender_length = sizeof(sender);
+
+		ssize_t received_bytes = recvfrom(icmp_socket, buffer, sizeof(buffer), MSG_DONTWAIT, (struct sockaddr*)&sender, &sender_length);
+
+		if (received_bytes == -1)
+		{
+			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+			{
+				continue;
+			}
+
+			return -1;
+		}
+
+		struct timespec end_time;
+		if (clock_gettime(CLOCK_MONOTONIC, &end_time) == -1)
+		{
+			return -1;
+		}
+
+		double elapsed = CalculateElapsedMs(start_time, end_time);
+		if (elapsed >= TIMEOUT_MS)
+		{
+			return 0;
+		}
+
+		int result = MatchUdpIcmpReply(buffer, received_bytes, source_port, destination_port, destination_address, sender.sin_addr);
+
+		if (result != 0)
+		{
+			*reply_address = sender.sin_addr;
+			*rtt = elapsed;
+			return result;
+		}
+	}
+}
+
+/**
+ * @brief Проследява маршрут чрез UDP заявки и ICMP отговори.
+ * @param destination IPv4 адрес на крайната дестинация.
+ * @return 0 при успех, 1 при грешка.
+ */
+int TraceUdp(struct sockaddr_in destination)
+{
+	int udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (udp_socket < 0)
+	{
+		perror("UDP socket");
+		return 1;
+	}
+
+	int icmp_socket = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+	if (icmp_socket < 0)
+	{
+		perror("ICMP socket");
+		close(udp_socket);
+		return 1;
+	}
+
+	struct sockaddr_in source = { 0 };
+	source.sin_family = AF_INET;
+	source.sin_addr.s_addr = htonl(INADDR_ANY);
+	source.sin_port = htons(0);
+
+	if (bind(udp_socket, (struct sockaddr*)&source, sizeof(source)) < 0)
+	{
+		perror("bind");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	socklen_t source_length = sizeof(source);
+	if (getsockname(udp_socket, (struct sockaddr*)&source, &source_length) < 0)
+	{
+		perror("getsockname");
+		close(icmp_socket);
+		close(udp_socket);
+		return 1;
+	}
+
+	uint16_t source_port = ntohs(source.sin_port);
+
+	int reached = 0;
+
+	for (int ttl = 1; ttl <= MAX_HOPS; ttl++)
+	{
+		if (setsockopt(udp_socket, IPPROTO_IP, IP_TTL,
+			&ttl, sizeof(ttl)) < 0)
+		{
+			perror("setsockopt IP_TTL");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
+
+		uint16_t destination_port = UDP_BASE_PORT + ttl - 1;
+		destination.sin_port = htons(destination_port);
+		unsigned char payload = 0;
+
+		struct timespec start_time;
+		if (clock_gettime(CLOCK_MONOTONIC, &start_time) == -1)
+		{
+			perror("clock_gettime");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
+
+		if (sendto(udp_socket, &payload, sizeof(payload), 0,
+			(struct sockaddr*)&destination, sizeof(destination)) < 0)
+		{
+			perror("sendto");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
+
+		struct in_addr reply_address;
+		double rtt = 0;
+
+		int result = WaitForUdpProbe(icmp_socket, source_port, destination_port, destination.sin_addr, start_time, &reply_address, &rtt);
+
+		if (result < 0)
+		{
+			perror("WaitForUdpProbe");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
+
+		if (result == 0)
+		{
+			printf("%2d   *\n", ttl);
+			continue;
+		}
+
+		char sender_ip[INET_ADDRSTRLEN];
+		if (inet_ntop(AF_INET, &reply_address, sender_ip, sizeof(sender_ip)) == NULL)
+		{
+			perror("inet_ntop");
+			close(icmp_socket);
+			close(udp_socket);
+			return 1;
+		}
+
+		printf("%2d   %-15s   %.3f ms\n", ttl, sender_ip, rtt);
+
+		if (result == 2)
+		{
+			reached = 1;
+			break;
+		}
+	}
+
+	if (reached)
+	{
+		printf("Destination reached.\n");
+	}
+	else
+	{
+		printf("Maximum hop limit reached.\n");
+	}
+
+	close(icmp_socket);
+	close(udp_socket);
+	return 0;
+}
+
+/**
  * @brief Основна функция на програмата zhtr.
  *
  * Проверява подадените аргументи и IPv4 адреса.
- * В зависимост от избрания протокол извиква TraceIcmp()
- * или TraceTcp(). По подразбиране се използва ICMP.
+ * В зависимост от избрания протокол извиква TraceIcmp(),
+ * TraceTcp() или TraceUdp(). По подразбиране се използва ICMP.
  *
  * @param argc Брой аргументи от командния ред.
  * @param argv Масив с аргументите от командния ред.
@@ -1173,7 +1471,7 @@ int main(int argc, char* argv[])
 {
 	if (argc < 2 || argc > 3)
 	{
-		printf("Usage: %s <IP address> [%s|%s]\n", argv[0], PROTO_ICMP, PROTO_TCP);
+		printf("Usage: %s <IP address> [%s|%s|%s]\n", argv[0], PROTO_ICMP, PROTO_TCP, PROTO_UDP);
 		return 1;
 	}
 
@@ -1188,6 +1486,10 @@ int main(int argc, char* argv[])
 		else if (strcmp(argv[2], PROTO_TCP) == 0)
 		{
 			protocol = PROTO_TCP;
+		}
+		else if (strcmp(argv[2], PROTO_UDP) == 0)
+		{
+			protocol = PROTO_UDP;
 		}
 		else
 		{
@@ -1220,6 +1522,11 @@ int main(int argc, char* argv[])
 		if (strcmp(protocol, PROTO_TCP) == 0)
 		{
 			return TraceTcp(destination);
+		}
+
+		if (strcmp(protocol, PROTO_UDP) == 0)
+		{
+			return TraceUdp(destination);
 		}
 
 		return TraceIcmp(destination);
